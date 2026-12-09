@@ -75,6 +75,14 @@ React to get a role, remove your reaction to drop it again. The panel holds at m
 - **Info panels** — `weather.py`, `prayer.py`, `currency.py`, `football.py`, `freegames.py`, `deals.py`, `live.py` (each: `/x setup #channel` + update loop).
 - **Server builder** — `builder.py` (AI blueprint from text/screenshots), `onboard.py` (auto-setup on join), `bot.py:apply_blueprint/export_server`.
 
+## Voice priority (last command wins)
+
+The bot has one voice connection per guild, shared by `/music`, Quran radio (`/quran`) and `/stay`. The newest explicit voice command wins:
+
+- **`/music`** stops the Quran radio (and pauses `/stay`) while it plays. The radio / stay watchdogs stay away until the music stops (Stop button, or 60 s after the queue ends), then they bring the bot back by themselves in 20–30 s.
+- **`/quran setup` / station pick / resume / restart** and **`/stay`** stop any music session first, then take voice.
+- **Diagnostics:** `/voicecheck` and `/quran status` report in Discord whether the host can actually send audio (ffmpeg path, PyNaCl / davey, yt-dlp version, voice connection, what is playing). They check the **runtime, not the requirements file**: `requirements-bot.txt` already lists `imageio-ffmpeg`, `PyNaCl`, `davey` and `yt-dlp`, but that only helps if they were actually installed on the VPS — bot-hosting does not install them by itself after `git pull`. If the bot joins voice and looks like it is talking but nobody hears anything, check in order: 1) `/voicecheck` says ffmpeg / PyNaCl / davey missing on this host — run `pip install -r requirements-bot.txt` in the bot-hosting console and restart, then check `ffmpeg --version` there; 2) right-click the bot in Discord → its volume is 0, or you are deafened / in another channel. `self_deaf` on the bot does NOT mute its output. The console also logs `[music] playing …` / `[quran] playing …` when a stream starts and `[music] playback ended with error: …` / `[quran] stream ended with error: …` when one dies.
+
 ## Notes / known gotchas
 
 - There are duplicated systems (anti-spam, anti-nuke, lockdown, `/get`) — they are kept as-is for now; unifying them needs testing before changing behaviour.

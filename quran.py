@@ -55,12 +55,19 @@ def tz():
 
 
 def ffmpeg():
+    """ffmpeg on THIS host (runtime check, not the requirements file).
+
+    imageio-ffmpeg is in requirements-bot.txt, but that only helps if it was
+    actually installed on the host (pip install -r requirements-bot.txt).
+    The path imageio reports is only useful if the binary is really on disk.
+    """
     exe = shutil.which("ffmpeg")
     if exe:
         return exe
     try:
         import imageio_ffmpeg
-        return imageio_ffmpeg.get_ffmpeg_exe()
+        exe = imageio_ffmpeg.get_ffmpeg_exe()
+        return exe if exe and os.path.exists(exe) else None
     except Exception:
         return None
 
@@ -153,6 +160,11 @@ async def ensure_playing(bot, guild):
     stay = (bot.config.get(str(guild.id)) or {}).get("stay_voice")
     if stay and int(stay.get("channel_id") or 0) != vch.id:
         return "stay elsewhere"                                     # /stay keeps the bot in another channel: do not fight it
+    if hasattr(bot, "is_voice_busy") and bot.is_voice_busy(guild):
+        # A music session owns voice right now (last command wins): stay
+        # away silently. Returning None also keeps _note() quiet, so the
+        # console is not spammed every 20 s while music plays.
+        return None
     try:
         import voice247
         if guild.id in voice247.PAUSED:
@@ -187,6 +199,8 @@ async def ensure_playing(bot, guild):
                 return None
             exe = ffmpeg()
             if not exe:
+                bot.log("[quran] ffmpeg is missing on this host "
+                        "(install ffmpeg or imageio-ffmpeg: pip install -r requirements.txt)")
                 return "ffmpeg is missing (add imageio-ffmpeg to requirements)"
             src = discord.PCMVolumeTransformer(
                 discord.FFmpegPCMAudio(c["radio_url"], executable=exe, before_options=FFMPEG_BEFORE, options="-vn"),
@@ -195,10 +209,14 @@ async def ensure_playing(bot, guild):
 
             def after(err):
                 _playing.discard(guild.id)
+                if err:
+                    bot.log(f"[quran] stream ended with error: {err}")
                 asyncio.run_coroutine_threadsafe(_restart_later(bot, guild.id), loop)
 
             vc.play(src, after=after)
             _playing.add(guild.id)
+            bot.log(f"[quran] playing {c.get('radio_name')} ({c.get('radio_url')}) "
+                    f"ffmpeg={exe} volume={c.get('volume', 0.6)}")
             return None
         except Exception as e:
             return f"{type(e).__name__}: {e}"
@@ -209,6 +227,14 @@ async def _restart_later(bot, gid, delay=5):
     guild = bot.get_guild(gid)
     if guild is not None:
         await _note(bot, guild, await ensure_playing(bot, guild))
+
+
+async def _take_voice(bot, guild):
+    """An explicit Quran command is the newest voice command: stop any
+    music session first instead of fighting it (last command wins)."""
+    stop = getattr(bot, "stop_music_session", None)
+    if stop is not None:
+        await stop(guild)
 
 
 async def _note(bot, guild, reason):
@@ -326,6 +352,7 @@ class RadioSelect(discord.ui.Select):
             return
         c.update(radio_name=radio["name"], radio_url=radio["url"], paused=False)
         self.bot.persist()
+        await _take_voice(self.bot, interaction.guild)   # a station pick beats the music
         vc = interaction.guild.voice_client
         if vc and vc.is_playing():
             vc.stop()
@@ -377,6 +404,7 @@ class PanelView(discord.ui.View):
             vc.stop()
         await interaction.response.defer()
         if not c["paused"]:
+            await _take_voice(self.bot, interaction.guild)   # resume beats the music
             await _note(self.bot, interaction.guild, await ensure_playing(self.bot, interaction.guild))
         await refresh_panel(self.bot, interaction.guild)
 
@@ -401,6 +429,7 @@ class PanelView(discord.ui.View):
         c = await _guard(self.bot, interaction)
         if c is None:
             return
+        await _take_voice(self.bot, interaction.guild)   # restart beats the music
         vc = interaction.guild.voice_client
         if vc and vc.is_playing():
             vc.stop()
@@ -425,6 +454,7 @@ async def install(bot, guild, text_ch, voice_ch):
     msg = await text_ch.send(embed=panel_embed(bot, guild), view=PanelView(bot, 0))
     cfg["quran"]["message_id"] = msg.id
     bot.persist()
+    await _take_voice(bot, guild)   # /quran setup is the newest voice command: it beats the music
     reason = await ensure_playing(bot, guild)
     await _note(bot, guild, reason)
     await refresh_panel(bot, guild)
@@ -472,6 +502,38 @@ def register(bot):
             await vc.disconnect(force=True)
         _playing.discard(inter.guild_id)
         await inter.response.send_message("📻 The radio is off. You can delete the channels.", ephemeral=True)
+
+    @group.command(name="status", description="Check the Quran radio: ffmpeg, stream, voice state")
+    async def status(inter: discord.Interaction):
+        """No console needed: reports in Discord whether the radio can
+        actually be heard (ffmpeg, stream, voice connection, music lock).
+        Works even if the radio is not set up yet."""
+        c = qcfg(bot, inter.guild)
+        vc = inter.guild.voice_client
+        exe = ffmpeg()
+        busy = bot.is_voice_busy(inter.guild) if hasattr(bot, "is_voice_busy") else False
+        lines = []
+        if c:
+            lines.append(f"📻 Radio: **{c.get('radio_name', '—')}**")
+            lines.append(f"🔗 Stream: {c.get('radio_url', '—')}")
+            lines.append(f"🎙️ Voice channel: <#{c.get('voice_id')}>")
+            lines.append(f"🔊 Volume: {round(float(c.get('volume', 0.6)) * 100)}% "
+                         f"(paused: {bool(c.get('paused'))})")
+        else:
+            lines.append("📻 Radio: not set up here (run `/quran setup` first)")
+        lines.append(f"🔧 ffmpeg: {exe or 'MISSING on this host (it IS in requirements-bot.txt — run: pip install -r requirements-bot.txt and restart)'}")
+        lines.append(f"🎧 Bot in voice: "
+                     f"{vc.channel.mention + ' ' if vc and vc.is_connected() and vc.channel else 'no '}"
+                     f"(playing: {bool(vc and vc.is_playing())}, "
+                     f"paused: {bool(vc and vc.is_paused())})")
+        lines.append(f"📻 Radio marked playing: {inter.guild.id in _playing}")
+        lines.append(f"🎵 Music session active: "
+                     f"{'yes — the radio waits until the music ends' if busy else 'no'}")
+        lines.append("💡 If ffmpeg is OK and the bot is playing but you hear nothing: "
+                     "right-click the bot in Discord → check its volume, and make sure "
+                     "you are in the same voice channel (not deafened). "
+                     "`self_deaf` on the bot does NOT mute its output.")
+        await inter.response.send_message("\n".join(lines), ephemeral=True)
 
     @group.command(name="daily", description="(Admin) Turn the ayah of the day on or off")
     @app_commands.describe(enabled="True = post an ayah every morning")

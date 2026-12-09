@@ -799,6 +799,66 @@ class ServerBot(discord.Client):
             elif created:
                 self.log(f"[levels] XP roles ready in {guild.name}: created {', '.join(r.name for r in created)}.")
 
+    # ---------- voice priority: the last voice command wins ----------
+    # The bot has one voice connection per guild, but three voice users
+    # fighting over it: /music, Quran radio (quran.py watchdog, every 20s)
+    # and /stay (voice247.py watchdog, every 30s). Without a lock, the
+    # watchdogs yank the bot back to the radio / stay channel seconds after
+    # the owner moves it with /music. Rule: the newest explicit voice
+    # command owns voice until it ends; the watchdogs stay away meanwhile
+    # and take the bot back on their next tick once it is free.
+    MUSIC_BUSY_GRACE_SECONDS = 120   # /music just opened, user still picking a song
+
+    def is_voice_busy(self, guild):
+        """True when a music session is using voice in this guild.
+
+        The music player (music.py, bot._music) is the only voice user that
+        must not be yanked: while it is connected and playing / paused /
+        has a queue / a current track (or was just opened, so the user still
+        has time to pick a song), Quran radio and /stay stay away.
+        Quran's own playback does NOT count: it never goes through the music
+        player, so player.voice is None while only the radio plays."""
+        music = getattr(self, "_music", None)
+        if music is None:
+            return False
+        player = music.players.get(guild.id)
+        if player is None:
+            return False
+        voice = getattr(player, "voice", None)
+        if voice is None or not voice.is_connected():
+            return False
+        if voice.is_playing() or voice.is_paused():
+            return True
+        if getattr(player, "queue", None) or getattr(player, "current", None) is not None:
+            return True
+        last = getattr(player, "last_activity", 0) or 0
+        return (time.monotonic() - last) < self.MUSIC_BUSY_GRACE_SECONDS
+
+    async def stop_music_session(self, guild):
+        """Stop the music session in this guild (last command wins).
+
+        Used by /quran setup and /stay: when the owner explicitly asks for
+        another voice feature, the music stops first instead of fighting it.
+        Returns True when a session was stopped."""
+        music = getattr(self, "_music", None)
+        if music is None:
+            vc = guild.voice_client
+            if vc:
+                try:
+                    await vc.disconnect(force=True)
+                except discord.HTTPException:
+                    pass
+            return False
+        player = music.players.get(guild.id)
+        if player is None:
+            return False
+        if (not getattr(player, "voice", None)
+                and not getattr(player, "queue", None)
+                and getattr(player, "current", None) is None):
+            return False
+        await music.stop_session(player)
+        return True
+
     async def _dm(self, member, embed):
         try:
             await member.send(embed=embed)

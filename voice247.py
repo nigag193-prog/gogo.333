@@ -54,6 +54,10 @@ async def ensure(bot, gid):
     guild, ch = _target(bot, gid)
     if guild is None or ch is None:
         return None
+    if hasattr(bot, "is_voice_busy") and bot.is_voice_busy(guild):
+        # A music session owns voice right now (last command wins): stay
+        # away until it ends, then the watchdog takes the bot back.
+        return None
     lock = _locks.setdefault(str(gid), asyncio.Lock())
     if lock.locked():
         return None
@@ -120,6 +124,9 @@ def register(bot):
         cfg = bot.config.setdefault(str(inter.guild_id), {})
         cfg["stay_voice"] = {"channel_id": channel.id}
         bot.persist()
+        stop = getattr(bot, "stop_music_session", None)
+        if stop is not None:
+            await stop(inter.guild)   # /stay is the newest voice command: it beats the music
         err = await ensure(bot, inter.guild_id)
         if err:
             await inter.followup.send(f"❌ I could not join {channel.mention}: {err}\n"

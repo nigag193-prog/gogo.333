@@ -20,6 +20,8 @@ YouTube anti-bot support:
 """
 import asyncio
 import os
+import shutil
+import time
 from pathlib import Path
 
 import discord
@@ -105,6 +107,11 @@ class GuildPlayer:
     channel: object = None
     lock: object = field(default_factory=asyncio.Lock)
     idle_task: object = None
+    # monotonic timestamp of the last /music action (open / add / play).
+    # bot.is_voice_busy() treats a just-opened session as busy for a grace
+    # period, so the Quran / /stay watchdogs cannot yank the bot away while
+    # the user is still picking a song.
+    last_activity: float = 0.0
 
 
 class Music:
@@ -196,6 +203,28 @@ class Music:
             player.idle_task.cancel()
         player.idle_task = None
 
+    async def stop_session(self, player):
+        """Stop everything and disconnect. Releases the voice lock, so the
+        Quran radio / /stay watchdogs can take the bot back on their next
+        tick (20-30 s). Used by the Stop button and by /quran setup / /stay
+        when they are the newest voice command."""
+        self._cancel_idle(player)
+        player.queue.clear()
+        player.current = None
+        player.last_activity = 0
+        if player.voice:
+            try:
+                player.voice.stop()
+            except Exception:
+                pass
+            try:
+                await player.voice.disconnect()
+            except Exception:
+                pass
+        player.voice = None
+        self.bot.log("[music] session ended, voice lock released")
+        await self.update_panel(player)
+
     async def _idle_disconnect(self, player):
         """Leave the voice channel after the queue has been empty for a while."""
         try:
@@ -205,6 +234,8 @@ class Music:
                     and player.current is None:
                 await player.voice.disconnect()
                 player.voice = None
+                player.last_activity = 0
+                self.bot.log("[music] session ended (idle), voice lock released")
                 await self.update_panel(player)
         except asyncio.CancelledError:
             pass
@@ -217,6 +248,7 @@ class Music:
             raise ValueError("The music session is not connected. Open /music again.")
         track = await asyncio.to_thread(self.extract_track, url)
         self._cancel_idle(player)
+        player.last_activity = time.monotonic()
         player.queue.append(track)
         if not player.voice.is_playing() and not player.voice.is_paused():
             await self.play_next(player)
@@ -237,16 +269,19 @@ class Music:
                 return
             track = player.queue.pop(0)
             player.current = track
+            player.last_activity = time.monotonic()
             source = discord.PCMVolumeTransformer(
                 discord.FFmpegPCMAudio(track.stream, **FFMPEG_OPTIONS),
                 volume=player.volume)
 
             def after(error):
                 if error:
-                    print(f"GOGO Music error: {error}")
+                    self.bot.log(f"[music] playback ended with error: {error}")
                 asyncio.run_coroutine_threadsafe(self.play_next(player), self.bot.loop)
 
             player.voice.play(source, after=after)
+            self.bot.log(f"[music] playing {track.title} "
+                         f"(volume={player.volume}, voice connected={player.voice.is_connected()})")
             await self.update_panel(player)
 
     async def open_panel(self, interaction):
@@ -259,7 +294,22 @@ class Music:
 
         await interaction.response.defer()
         player = self.get_player(interaction.guild.id)
+        player.last_activity = time.monotonic()   # /music is now the newest voice command
         voice_channel = interaction.user.voice.channel
+        vc = interaction.guild.voice_client
+        if vc and vc.is_connected() and (not player.voice or not player.voice.is_connected()):
+            # Something else (e.g. the Quran radio) is using voice: stop it.
+            # Its watchdog sees the music session and stays away until the
+            # music ends; the radio comes back by itself afterwards.
+            try:
+                vc.stop()
+            except Exception:
+                pass
+            try:
+                import quran
+                quran._playing.discard(interaction.guild.id)
+            except Exception:
+                pass
         try:
             if player.voice and player.voice.is_connected():
                 if player.voice.channel != voice_channel:
@@ -354,16 +404,9 @@ class MusicView(discord.ui.View):
     async def stop(self, interaction, button):
         if not await self.check_voice(interaction):
             return
-        self.music._cancel_idle(self.player)
-        self.player.queue.clear()
-        self.player.current = None
-        if self.player.voice:
-            self.player.voice.stop()
-            await self.player.voice.disconnect()
-        self.player.voice = None
+        await self.music.stop_session(self.player)
         await interaction.response.send_message("⏹️ Music stopped and disconnected.",
                                                 ephemeral=True)
-        await self.music.update_panel(self.player)
 
     @discord.ui.button(label="Volume -", emoji="🔉",
                        style=discord.ButtonStyle.secondary, row=1)
@@ -400,6 +443,82 @@ def register(bot):
     @bot.tree.command(name="music", description="Open GOGO Music Player")
     async def music_cmd(interaction: discord.Interaction):
         await music.open_panel(interaction)
+
+    @bot.tree.command(name="voicecheck", description="Diagnose voice audio: ffmpeg, PyNaCl, voice connection")
+    async def voicecheck(interaction: discord.Interaction):
+        """No console needed: reports in Discord whether this host can
+        actually send voice audio (ffmpeg / PyNaCl / voice connection).
+
+        This checks the RUNTIME, not requirements-bot.txt: the file already
+        lists ffmpeg (via imageio-ffmpeg), PyNaCl, davey and yt-dlp, but
+        that only helps if they were actually installed on the host
+        (pip install -r requirements-bot.txt + restart)."""
+        lines = []
+        # ffmpeg: system binary first, then the imageio-ffmpeg binary — but
+        # only if the file really exists on disk.
+        exe = shutil.which("ffmpeg")
+        exe_note = " (system ffmpeg)"
+        if not exe:
+            try:
+                import imageio_ffmpeg
+                cand = imageio_ffmpeg.get_ffmpeg_exe()
+                if cand and os.path.exists(cand):
+                    exe, exe_note = cand, " (imageio-ffmpeg)"
+            except Exception:
+                pass
+        if exe:
+            lines.append(f"🔧 ffmpeg: {exe}{exe_note}")
+        else:
+            lines.append("🔧 ffmpeg: MISSING on this host (it IS in requirements-bot.txt "
+                         "— run: pip install -r requirements-bot.txt and restart)")
+        try:
+            import nacl  # noqa: F401  (PyNaCl: encrypts voice audio)
+            lines.append("🔐 PyNaCl: OK (voice audio can be sent)")
+        except Exception as e:
+            lines.append(f"🔐 PyNaCl: MISSING on this host ({e}) — it IS in requirements-bot.txt, "
+                         "run: pip install -r requirements-bot.txt and restart. "
+                         "Without it the bot joins voice but sends no audio.")
+        try:
+            import davey  # noqa: F401  (voice encryption, needed by discord.py)
+            lines.append("🔐 davey: OK")
+        except Exception as e:
+            lines.append(f"🔐 davey: MISSING on this host ({e}) — it IS in requirements-bot.txt, "
+                         "run: pip install -r requirements-bot.txt and restart.")
+        try:
+            import yt_dlp
+            lines.append(f"🎵 yt-dlp: {yt_dlp.version.__version__}")
+        except Exception as e:
+            lines.append(f"🎵 yt-dlp: MISSING on this host ({e}) — it IS in requirements-bot.txt, "
+                         "run: pip install -r requirements-bot.txt and restart.")
+        guild = interaction.guild
+        vc = guild.voice_client if guild else None
+        if vc and vc.is_connected():
+            lines.append(f"🎧 Bot in voice: {vc.channel.mention} "
+                         f"(playing: {vc.is_playing()}, paused: {vc.is_paused()})")
+        else:
+            lines.append("🎧 Bot in voice: no (join a voice channel and run /music or /quran)")
+        player = music.get_player(guild.id) if guild else None
+        if player is not None and (player.current or player.queue):
+            lines.append(f"🎵 Music: now playing **{player.current.title if player.current else '—'}**"
+                         f" · {len(player.queue)} in queue · volume {int(player.volume * 100)}%")
+        else:
+            lines.append("🎵 Music: nothing playing")
+        try:
+            import quran
+            qc = quran.qcfg(bot, guild) if guild else None
+            if qc:
+                lines.append(f"📻 Quran radio: **{qc.get('radio_name', '—')}** "
+                             f"(marked playing: {guild.id in quran._playing}, "
+                             f"paused: {bool(qc.get('paused'))}, "
+                             f"volume: {round(float(qc.get('volume', 0.6)) * 100)}%)")
+            else:
+                lines.append("📻 Quran radio: not set up (run /quran setup)")
+        except Exception:
+            pass
+        lines.append("💡 If ffmpeg / PyNaCl are OK and the bot is playing but you hear "
+                     "nothing: right-click the bot in Discord → check its volume, "
+                     "and make sure you are in the same voice channel (not deafened).")
+        await interaction.response.send_message("\n".join(lines), ephemeral=True)
 
     if hasattr(bot, "log"):
         bot.log("[music] registered /music")
