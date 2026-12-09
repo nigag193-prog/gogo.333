@@ -197,7 +197,8 @@ class ServerBot(discord.Client):
                     await self.tree.sync(guild=g)
                 except discord.HTTPException as e:
                     self.log(f"Could not register slash commands in {g.name}: {e}")
-            self.log("Slash commands registered: /lfg /balance /daily /shop /buy /richest /lockdown /unlock")
+            self.log("Slash commands registered: /lfg /balance /daily /shop /buy /richest /lockdown /unlock /setup-xp-roles")
+        asyncio.create_task(self._ensure_xp_roles_all())
 
     def persist(self):
         save_config(self.config)
@@ -759,6 +760,41 @@ class ServerBot(discord.Client):
             lv["hr_xp_role_id"] = role.id
             self.persist()
         return role
+
+    async def _ensure_xp_roles(self, guild):
+        """Create ⭐ HR XP + ⭐ Level 1..10 if missing.
+
+        Returns (created, existing, failed): lists of Role objects for the
+        first two, role names for the third. Reuses _hr_xp_role /
+        _ensure_level_role, which find an existing role by name, so calling
+        this twice never creates duplicates."""
+        created, existing, failed = [], [], []
+        wanted = [(HR_XP_ROLE_NAME, None)] + [(f"⭐ Level {n}", n) for n in range(1, 11)]
+        for name, level in wanted:
+            had = discord.utils.get(guild.roles, name=name)
+            role = await self._hr_xp_role(guild) if level is None else await self._ensure_level_role(guild, level)
+            if role is None:
+                failed.append(name)
+            elif had is not None:
+                existing.append(role)
+            else:
+                created.append(role)
+        return created, existing, failed
+
+    async def _ensure_xp_roles_all(self):
+        """Create the XP roles on startup, so they show up in the server
+        without waiting for someone to level up or earn ⭐ HR XP."""
+        for guild in list(self.guilds):
+            if not self._levels_enabled(guild):
+                self.log(f"[levels] levels off in {guild.name}, skipping XP roles.")
+                continue
+            created, _existing, failed = await self._ensure_xp_roles(guild)
+            if failed:
+                self.log(f"[levels] Cannot create XP roles in {guild.name}: {', '.join(failed)} - "
+                         "the bot role must be above the roles it creates "
+                         "(drag the GOGO role up in Server Settings).")
+            elif created:
+                self.log(f"[levels] XP roles ready in {guild.name}: created {', '.join(r.name for r in created)}.")
 
     async def _dm(self, member, embed):
         try:

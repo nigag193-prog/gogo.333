@@ -505,6 +505,29 @@ def register(bot):
         await alert_staff(bot, interaction.guild, f"🔓 Lockdown lifted by {interaction.user.mention} ({n} channels).")
         await interaction.followup.send(f"Restored {n} channels.", ephemeral=True)
 
+    @tree.command(name="setup-xp-roles", description="Admin: create the ⭐ HR XP and ⭐ Level 1-10 roles now")
+    @app_commands.default_permissions(manage_roles=True)
+    @app_commands.guild_only()
+    async def setup_xp_roles(interaction: discord.Interaction):
+        if not interaction.user.guild_permissions.manage_roles:
+            await interaction.response.send_message("You need Manage Roles.", ephemeral=True)
+            return
+        if not bot._levels_enabled(interaction.guild):
+            await interaction.response.send_message(
+                "Levels are off on this server, so XP roles are not created.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        created, existing, failed = await bot._ensure_xp_roles(interaction.guild)
+        lines = []
+        if created:
+            lines.append("✅ Created: " + ", ".join(r.mention for r in created))
+        if existing:
+            lines.append("Already there: " + ", ".join(r.mention for r in existing))
+        if failed:
+            lines.append("❌ Could not create: " + ", ".join(failed)
+                         + " — move the bot role above the XP roles in Server Settings → Roles.")
+        await interaction.followup.send("\n".join(lines) or "Nothing to do.", ephemeral=True)
+
     @tree.error
     async def on_tree_error(interaction: discord.Interaction, error):
         msg = "Something went wrong."
