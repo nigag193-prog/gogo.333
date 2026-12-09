@@ -512,13 +512,31 @@ def register(bot):
         if not interaction.user.guild_permissions.manage_roles:
             await interaction.response.send_message("You need Manage Roles.", ephemeral=True)
             return
-        if not bot._levels_enabled(interaction.guild):
+        other = bot.external(interaction.guild, "levels")
+        if other:
             await interaction.response.send_message(
-                "Levels are off on this server, so XP roles are not created.", ephemeral=True)
+                f"Levels are handled by {other} on this server. GOGO skips levels to avoid "
+                f"clashing with it. To use GOGO's XP roles, turn off Levels in {other}'s "
+                "dashboard (or remove it), then run /setup-xp-roles again.", ephemeral=True)
             return
+        turned_on = False
+        if not bot._levels_enabled(interaction.guild):
+            # Running this command is the admin opting in: turn levels on
+            # instead of refusing. Existing settings (channel, legacy roles,
+            # ladder / HR XP role ids) are kept, only "enabled" is flipped.
+            cfg = bot.config.setdefault(str(interaction.guild.id), {})
+            lv = cfg.get("levels")
+            if not isinstance(lv, dict):
+                lv = {}
+                cfg["levels"] = lv
+            lv["enabled"] = True
+            bot.persist()
+            turned_on = True
         await interaction.response.defer(ephemeral=True)
         created, existing, failed = await bot._ensure_xp_roles(interaction.guild)
         lines = []
+        if turned_on:
+            lines.append("✅ Levels turned ON for this server.")
         if created:
             lines.append("✅ Created: " + ", ".join(r.mention for r in created))
         if existing:

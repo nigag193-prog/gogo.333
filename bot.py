@@ -785,6 +785,9 @@ class ServerBot(discord.Client):
         """Create the XP roles on startup, so they show up in the server
         without waiting for someone to level up or earn ⭐ HR XP."""
         for guild in list(self.guilds):
+            if self.gcfg(guild).get("levels") is None:
+                self.log(f"[levels] no levels config in {guild.name}, run /setup-xp-roles to enable.")
+                continue
             if not self._levels_enabled(guild):
                 self.log(f"[levels] levels off in {guild.name}, skipping XP roles.")
                 continue
