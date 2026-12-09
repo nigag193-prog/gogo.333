@@ -484,6 +484,30 @@ def register(bot):
         except Exception as e:
             lines.append(f"🔐 davey: MISSING on this host ({e}) — it IS in requirements-bot.txt, "
                          "run: pip install -r requirements-bot.txt and restart.")
+        # Opus: the encoder discord.py uses to turn ffmpeg audio into voice
+        # packets. If it is not loaded, the bot joins voice and looks like it
+        # is talking (Discord shows the green speaking ring) but sends no
+        # audio at all. PyNaCl being OK does NOT cover this.
+        try:
+            loaded = discord.opus.is_loaded()
+            if not loaded:
+                for _name in ("opus", "libopus.so.0", "libopus-0"):
+                    try:
+                        discord.opus.load_opus(_name)
+                    except Exception:
+                        continue
+                    if discord.opus.is_loaded():
+                        break
+                loaded = discord.opus.is_loaded()
+            if loaded:
+                lines.append("🎙️ Opus encoder: loaded (voice audio can be encoded)")
+            else:
+                lines.append("🎙️ Opus encoder: MISSING — not loaded on this host. "
+                             "The bot joins voice and looks like it is talking, but sends no audio. "
+                             "Fix: install the Opus library on the host "
+                             "(e.g. `apt install libopus0`) or reinstall discord.py, then restart.")
+        except Exception as e:
+            lines.append(f"🎙️ Opus encoder: could not check ({e})")
         try:
             import yt_dlp
             lines.append(f"🎵 yt-dlp: {yt_dlp.version.__version__}")
@@ -511,14 +535,146 @@ def register(bot):
                              f"(marked playing: {guild.id in quran._playing}, "
                              f"paused: {bool(qc.get('paused'))}, "
                              f"volume: {round(float(qc.get('volume', 0.6)) * 100)}%)")
+                url = (qc.get("radio_url") or "").strip()
+                if url:
+                    def _probe(u):
+                        """HTTP check of the radio stream URL (thread: blocking)."""
+                        import requests
+                        try:
+                            r = requests.head(u, timeout=10, allow_redirects=True,
+                                              headers={"User-Agent": "gogo-discord-bot"})
+                            if r.status_code in (405, 501):
+                                r = requests.get(u, timeout=10, stream=True,
+                                                 headers={"User-Agent": "gogo-discord-bot"})
+                            return (f"HTTP {r.status_code} · "
+                                    f"{r.headers.get('Content-Type', '?')}")
+                        except Exception as e:
+                            return f"unreachable ({type(e).__name__}: {e})"
+                    probe = await asyncio.to_thread(_probe, url)
+                    lines.append(f"📻 Stream check: {probe} — {url}")
+                    if probe.startswith("unreachable") or probe.startswith("HTTP 4") \
+                            or probe.startswith("HTTP 5"):
+                        lines.append("📻 The radio stream URL itself is dead from this host: "
+                                     "ffmpeg has nothing to play, so the bot looks like it is "
+                                     "talking but sends silence. Pick another station in the "
+                                     "Quran panel, or check the Mp3Quran URL in a browser.")
             else:
                 lines.append("📻 Quran radio: not set up (run /quran setup)")
         except Exception:
             pass
         lines.append("💡 If ffmpeg / PyNaCl are OK and the bot is playing but you hear "
                      "nothing: right-click the bot in Discord → check its volume, "
-                     "and make sure you are in the same voice channel (not deafened).")
+                     "and make sure you are in the same voice channel (not deafened). "
+                     "Run /voicetest: if the 5-second tone is heard, voice transport works "
+                     "and the problem is the Quran/YouTube stream; if the tone is silent too, "
+                     "the problem is voice transport from this host.")
         await interaction.response.send_message("\n".join(lines), ephemeral=True)
+
+    @bot.tree.command(name="voicetest", description="Play a 5-second test tone in your voice channel (no internet stream)")
+    async def voicetest(interaction: discord.Interaction):
+        """Decides between the two remaining suspects for "bot looks like it
+        is talking but nobody hears anything" now that ffmpeg / PyNaCl /
+        davey are all OK on the host:
+
+        - tone heard  -> ffmpeg -> Opus -> UDP transport works; the problem
+          is the Quran / YouTube stream itself (dead URL, bot check).
+        - tone silent -> voice transport from this host is broken (Opus /
+          UDP to Discord), even though ffmpeg and PyNaCl are fine.
+
+        Uses an ffmpeg lavfi sine tone, so no internet stream, no yt-dlp
+        and no cookies are involved. Stops music / radio first (newest
+        voice command wins) and leaves afterwards, so the radio / stay
+        watchdogs take the bot back by themselves in 20-30 s."""
+        if not interaction.guild:
+            return await interaction.response.send_message(
+                "❌ This command only works inside a server.", ephemeral=True)
+        if not interaction.user.voice:
+            return await interaction.response.send_message(
+                "❌ Join a Voice Channel first!", ephemeral=True)
+        await interaction.response.defer(ephemeral=True)
+        guild = interaction.guild
+        channel = interaction.user.voice.channel
+        player = music.get_player(guild.id)
+        # Newest voice command wins: stop music and radio first.
+        stop = getattr(bot, "stop_music_session", None)
+        if stop is not None:
+            try:
+                await stop(guild)
+            except Exception:
+                pass
+        try:
+            import quran
+            quran._playing.discard(guild.id)
+            exe = quran.ffmpeg()
+        except Exception:
+            exe = shutil.which("ffmpeg")
+        if not exe:
+            return await interaction.followup.send(
+                "❌ ffmpeg is MISSING on this host — run /voicecheck for the fix.",
+                ephemeral=True)
+        vc = guild.voice_client
+        try:
+            if vc and vc.is_connected():
+                if vc.is_playing() or vc.is_paused():
+                    vc.stop()
+                if vc.channel.id != channel.id:
+                    await vc.move_to(channel)
+            else:
+                if vc:
+                    try:
+                        await vc.disconnect(force=True)
+                    except Exception:
+                        pass
+                vc = await channel.connect()
+        except Exception as e:
+            return await interaction.followup.send(
+                f"❌ Could not join your voice channel: {e}", ephemeral=True)
+        # Claim the voice lock for the test, so the Quran / stay watchdogs
+        # do not yank the bot back mid-tone; released in after().
+        player.voice = vc
+        player.last_activity = time.monotonic()
+
+        async def _cleanup():
+            await asyncio.sleep(1)
+            if player.voice is vc:
+                player.voice = None
+            try:
+                if vc.is_connected():
+                    await vc.disconnect()
+            except Exception:
+                pass
+
+        def after(err):
+            if err:
+                bot.log(f"[voicetest] tone ended with error: {err}")
+            else:
+                bot.log("[voicetest] tone finished OK")
+            player.last_activity = 0   # release the lock: radio/stay resume
+            asyncio.run_coroutine_threadsafe(_cleanup(), bot.loop)
+
+        try:
+            source = discord.PCMVolumeTransformer(
+                discord.FFmpegPCMAudio("sine=frequency=880:duration=5",
+                                       executable=exe,
+                                       before_options="-nostdin -f lavfi",
+                                       options="-vn"),
+                volume=0.7)
+            vc.play(source, after=after)
+        except Exception as e:
+            player.last_activity = 0
+            player.voice = None
+            return await interaction.followup.send(
+                f"❌ Could not play the test tone: {e}", ephemeral=True)
+        bot.log(f"[voicetest] playing 5s 880 Hz tone in {channel.name} (ffmpeg={exe})")
+        await interaction.followup.send(
+            f"🔊 Playing a **5-second test tone (880 Hz)** in {channel.mention} — listen now.\n"
+            "✅ **If you hear the tone:** voice transport works (ffmpeg → Opus → Discord). "
+            "The problem is the Quran/YouTube stream itself — run /voicecheck and check the "
+            "stream line, or pick another Quran station.\n"
+            "❌ **If the tone is silent too:** voice transport from this host is broken "
+            "(Opus/UDP to Discord), even though ffmpeg and PyNaCl are OK. "
+            "Check /voicecheck for the Opus line and the bot-hosting console for voice errors.",
+            ephemeral=True)
 
     if hasattr(bot, "log"):
         bot.log("[music] registered /music")
