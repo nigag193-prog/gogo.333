@@ -37,6 +37,17 @@ sudo journalctl -u hermanos-bot -f
 
 On bot-hosting / panel hosts without systemd, set the start command to `python3 run_bot.py`, install `requirements.txt`, and put `.env` + keys on the server (never in the repo).
 
+## YouTube music and the bot check
+
+If `/music` says "YouTube blocked this video (bot check)", YouTube is asking for a signed-in session. Fix it with a cookies file:
+
+1. In Chrome, install the extension **Get cookies.txt LOCALLY**.
+2. Open youtube.com, make sure you are signed in, then use the extension to export `cookies.txt`.
+3. Upload `cookies.txt` to the VPS, in the same folder as `run_bot.py` (or set `YOUTUBE_COOKIES_FILE` in `.env` to its path).
+4. Restart the bot.
+
+`cookies.txt` is already in `.gitignore` — **never push it to GitHub**, it contains your YouTube session.
+
 ## Main systems
 
 - **Ask GOGO (`assistant.py`)** — multilingual AI assistant in `#ask-gogo`, per-member threads, custom voice channels (`/vc`), `/faq`.

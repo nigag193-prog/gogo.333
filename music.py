@@ -34,11 +34,32 @@ _cookie_path = Path(_cookie_setting).expanduser()
 if not _cookie_path.is_absolute():
     _cookie_path = _MODULE_DIR / _cookie_path
 
+class _YtDlpLogger:
+    """Keep yt-dlp's long error dumps out of the bot-hosting console.
+
+    yt-dlp prints its full "Sign in to confirm you're not a bot" text (with
+    wiki URLs) to the console even with quiet=True. Errors still surface as
+    short ValueErrors, which the bot shows in Discord."""
+
+    def debug(self, msg):
+        pass
+
+    def info(self, msg):
+        pass
+
+    def warning(self, msg):
+        pass
+
+    def error(self, msg):
+        pass
+
+
 YDL_OPTIONS = {
     "format": "bestaudio/best",
     "quiet": True,
     "no_warnings": True,
     "noplaylist": True,
+    "logger": _YtDlpLogger(),
     # mweb is the recommended client when using a PO-token provider.
     "extractor_args": {
         "youtube": {"player_client": ["mweb", "tv", "web_safari"]},
@@ -108,8 +129,17 @@ class Music:
 
     @staticmethod
     def extract_track(url):
-        with yt_dlp.YoutubeDL(YDL_OPTIONS) as ydl:
-            info = ydl.extract_info(url, download=False)
+        try:
+            with yt_dlp.YoutubeDL(YDL_OPTIONS) as ydl:
+                info = ydl.extract_info(url, download=False)
+        except yt_dlp.utils.DownloadError as e:
+            msg = str(e).lower()
+            if "sign in to confirm" in msg or "not a bot" in msg:
+                raise ValueError(
+                    "YouTube blocked this video (bot check). "
+                    "Add cookies.txt on the server (YOUTUBE_COOKIES_FILE) "
+                    "and try again.")
+            raise ValueError(f"Could not load this video: {e}".splitlines()[0][:200])
         if "entries" in info:
             info = next(iter(info["entries"]), None)
         if not info:

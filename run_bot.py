@@ -29,6 +29,7 @@ import contextvars
 import glob
 import hashlib
 import json
+import logging
 import os
 import re
 import sys
@@ -406,6 +407,12 @@ def save_server_json(guild, bp):
 
 # ---------------------------------------------------------------- start
 def main():
+    # Keep the bot-hosting console clean: discord.py voice/gateway INFO spam
+    # ("Connecting to voice...", "Starting voice handshake...") hides GOGO's
+    # own logs. Only warnings and errors from those loggers still show.
+    logging.getLogger("discord.voice_state").setLevel(logging.WARNING)
+    logging.getLogger("discord.gateway").setLevel(logging.WARNING)
+
     token = load_var("DISCORD_TOKEN")
     if not token:
         print("No token found. Create a .env file containing:  DISCORD_TOKEN=YOUR_TOKEN_HERE")

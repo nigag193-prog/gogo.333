@@ -212,9 +212,26 @@ class ServerBot(discord.Client):
         cid = (lg.get("channels") or {}).get(kind) or lg.get("channel_id")
         return guild.get_channel(cid or 0)
 
+    @staticmethod
+    def _member_field(member):
+        """Standard first field of every member log: mention + ID."""
+        return ("Member", f"{member.mention}\n`{member.id}`")
+
+    @staticmethod
+    def _account_age_field(member):
+        """("Account age", "N days") for a Member/User."""
+        age = (discord.utils.utcnow() - member.created_at).days
+        return ("Account age", f"{age} days")
+
     async def event_log(self, guild, kind, title, desc="", color=0x7C3AED,
-                        fields=None, ping_staff=False):
-        """Embed log. kind: members | messages | voice | mod | server."""
+                        fields=None, ping_staff=False, member=None):
+        """Embed log. kind: members | messages | voice | mod | server.
+
+        One professional style for every log: when a member is given, they
+        are the embed author (name + avatar thumbnail); fields are in a
+        fixed order (Member, By, Reason, Channel, ...); the footer is
+        always "GOGO • Logs". Callers in other modules keep working: the
+        new `member` parameter is optional."""
         if guild.id in self.building or self.external(guild, "logs"):
             return
         ch = self.log_channel(guild, kind)
@@ -222,8 +239,17 @@ class ServerBot(discord.Client):
             return
         emb = discord.Embed(title=title[:250], description=desc[:3800], colour=color,
                             timestamp=discord.utils.utcnow())
+        if member is not None:
+            try:
+                avatar = member.display_avatar.url
+            except Exception:
+                avatar = None
+            emb.set_author(name=str(member)[:250], icon_url=avatar)
+            if avatar:
+                emb.set_thumbnail(url=avatar)
         for name, value in (fields or []):
             emb.add_field(name=name[:250], value=(str(value) or "-")[:1000], inline=True)
+        emb.set_footer(text="GOGO • Logs")
         content = None
         if ping_staff:
             ids = self.gcfg(guild).get("staff_role_ids") or []
@@ -259,7 +285,8 @@ class ServerBot(discord.Client):
             await self.event_log(
                 guild, "mod", "⚠️ Mass moderation alert",
                 f"{executor.mention} used {action} several times within 60 seconds.",
-                0xE74C3C, ping_staff=True)
+                0xE74C3C, [self._member_field(executor)], ping_staff=True,
+                member=executor)
 
     # ---------- events ----------
     async def _apply_show_locked(self, guild, channel_list, category_list, member_role, unverified):
@@ -337,11 +364,11 @@ class ServerBot(discord.Client):
                     pass
                 # (static banner removed: welcomecard.py sends the animated
                 #  personalized GIF right after this message)
-        age = (discord.utils.utcnow() - member.created_at).days
         await self.event_log(
-            guild, "members", "📥 Member joined", f"{member.mention} ({member})", 0x2ECC71,
-            [("Account age", f"{age} days"), ("ID", member.id),
-             ("Members", guild.member_count)])
+            guild, "members", "📥 Member joined",
+            f"{member.mention} joined **{guild.name}**.", 0x2ECC71,
+            [self._member_field(member), self._account_age_field(member),
+             ("Members", guild.member_count)], member=member)
 
     async def on_member_remove(self, member):
         guild = member.guild
@@ -354,14 +381,19 @@ class ServerBot(discord.Client):
         if entry:
             by = entry.user.mention if entry.user else "?"
             await self.event_log(
-                guild, "mod", "👢 Member kicked", f"{member} ({member.id})", 0xE67E22,
-                [("By", by), ("Reason", entry.reason or "no reason")], ping_staff=True)
+                guild, "mod", "👢 Member kicked",
+                f"{member.mention} was kicked from the server.", 0xE67E22,
+                [self._member_field(member), ("By", by),
+                 ("Reason", entry.reason or "no reason")], ping_staff=True,
+                member=member)
             await self.track_mod_action(guild, entry.user, "kick")
             await extras.nuke_hit(self, guild, entry.user, "kick")
         else:
             await self.event_log(
-                guild, "members", "📤 Member left", f"{member} ({member.id})", 0x95A5A6,
-                [("Members", guild.member_count)])
+                guild, "members", "📤 Member left",
+                f"{member.mention} left the server.", 0x95A5A6,
+                [self._member_field(member),
+                 ("Members", guild.member_count)], member=member)
 
     async def on_member_ban(self, guild, user):
         if self.external(guild, "logs") or guild.id in self.building:
@@ -370,14 +402,27 @@ class ServerBot(discord.Client):
         entry = await self._audit(guild, discord.AuditLogAction.ban, user.id)
         by = entry.user.mention if entry and entry.user else "?"
         reason = (entry.reason if entry else None) or "no reason"
-        await self.event_log(guild, "mod", "🔨 Member banned", f"{user} ({user.id})",
-                             0xE74C3C, [("By", by), ("Reason", reason)], ping_staff=True)
+        await self.event_log(guild, "mod", "🔨 Member banned",
+                             f"{user.mention} was banned from the server.",
+                             0xE74C3C, [self._member_field(user), ("By", by),
+                                        ("Reason", reason),
+                                        self._account_age_field(user)],
+                             ping_staff=True, member=user)
         if entry:
             await self.track_mod_action(guild, entry.user, "ban")
             await extras.nuke_hit(self, guild, entry.user, "ban")
 
     async def on_member_unban(self, guild, user):
-        await self.event_log(guild, "mod", "♻️ Member unbanned", f"{user} ({user.id})", 0x3498DB)
+        if self.external(guild, "logs") or guild.id in self.building:
+            return
+        await asyncio.sleep(1.5)  # let the audit log catch up
+        entry = await self._audit(guild, discord.AuditLogAction.unban, user.id)
+        by = entry.user.mention if entry and entry.user else "?"
+        reason = (entry.reason if entry else None) or "no reason"
+        await self.event_log(guild, "mod", "♻️ Member unbanned",
+                             f"{user.mention} was unbanned.", 0x3498DB,
+                             [self._member_field(user), ("By", by),
+                              ("Reason", reason)], member=user)
 
     async def on_member_update(self, before, after):
         guild = after.guild
@@ -388,10 +433,18 @@ class ServerBot(discord.Client):
                 entry = await self._audit(guild, discord.AuditLogAction.member_update, after.id)
                 by = entry.user.mention if entry and entry.user else "?"
                 await self.event_log(
-                    guild, "mod", "⏳ Member timed out", after.mention, 0xF1C40F,
-                    [("Until", discord.utils.format_dt(after.timed_out_until, "R")), ("By", by)])
+                    guild, "mod", "⏳ Member timed out",
+                    f"{after.mention} was timed out.", 0xF1C40F,
+                    [self._member_field(after),
+                     ("Until", discord.utils.format_dt(after.timed_out_until, "R")),
+                     ("By", by)], member=after)
             else:
-                await self.event_log(guild, "mod", "✅ Timeout removed", after.mention, 0x2ECC71)
+                entry = await self._audit(guild, discord.AuditLogAction.member_update, after.id)
+                by = entry.user.mention if entry and entry.user else "?"
+                await self.event_log(guild, "mod", "✅ Timeout removed",
+                                     f"{after.mention} timeout was removed.", 0x2ECC71,
+                                     [self._member_field(after), ("By", by)],
+                                     member=after)
         added = [r for r in after.roles if r not in before.roles]
         removed = [r for r in before.roles if r not in after.roles]
         if added or removed:
@@ -400,12 +453,17 @@ class ServerBot(discord.Client):
                 fields.append(("Added", ", ".join(r.mention for r in added)))
             if removed:
                 fields.append(("Removed", ", ".join(r.mention for r in removed)))
-            await self.event_log(guild, "members", "🎭 Roles updated", after.mention,
-                                 0x9B59B6, fields)
+            fields.insert(0, self._member_field(after))
+            await self.event_log(guild, "members", "🎭 Roles updated",
+                                 f"{after.mention} roles were updated.",
+                                 0x9B59B6, fields, member=after)
         if before.nick != after.nick:
             await self.event_log(
-                guild, "members", "✏️ Nickname changed", after.mention, 0x5DADE2,
-                [("Before", before.nick or "-"), ("After", after.nick or "-")])
+                guild, "members", "✏️ Nickname changed",
+                f"{after.mention} nickname was changed.", 0x5DADE2,
+                [self._member_field(after),
+                 ("Before", before.nick or "-"), ("After", after.nick or "-")],
+                member=after)
 
     async def on_voice_state_update(self, member, before, after):
         if before.channel != after.channel:
@@ -415,14 +473,22 @@ class ServerBot(discord.Client):
         guild = member.guild
         if before.channel is None:
             await self.event_log(guild, "voice", "🔊 Joined voice",
-                                 f"{member.mention} joined {after.channel.mention}", 0x2ECC71)
+                                 f"{member.mention} joined voice.", 0x2ECC71,
+                                 [self._member_field(member),
+                                  ("Channel", after.channel.mention)], member=member)
         elif after.channel is None:
             await self.event_log(guild, "voice", "🔇 Left voice",
-                                 f"{member.mention} left {before.channel.mention}", 0xE67E22)
+                                 f"{member.mention} left voice.", 0xE67E22,
+                                 [self._member_field(member),
+                                  ("Channel", before.channel.mention)], member=member)
         else:
             await self.event_log(
-                guild, "voice", "🔀 Moved voice", member.mention, 0x3498DB,
-                [("From", before.channel.mention), ("To", after.channel.mention)])
+                guild, "voice", "🔀 Moved voice",
+                f"{member.mention} moved from {before.channel.mention} "
+                f"to {after.channel.mention}.", 0x3498DB,
+                [self._member_field(member),
+                 ("From", before.channel.mention), ("To", after.channel.mention)],
+                member=member)
 
     def _log_channel_ids(self, guild):
         lg = self.gcfg(guild).get("logs") or {}
@@ -439,8 +505,8 @@ class ServerBot(discord.Client):
         await self.event_log(
             message.guild, "messages", "🗑️ Message deleted",
             (message.content[:1500] or "(no text)") + extra, 0xE74C3C,
-            [("Author", f"{message.author.mention}"), ("Channel", message.channel.mention),
-             ("ID", message.author.id)])
+            [("Author", f"{message.author.mention}\n`{message.author.id}`"),
+             ("Channel", message.channel.mention)], member=message.author)
 
     async def on_message_edit(self, before, after):
         if not after.guild or after.author.bot or before.content == after.content:
@@ -450,13 +516,19 @@ class ServerBot(discord.Client):
         await self.event_log(
             after.guild, "messages", "✏️ Message edited", f"[Jump to message]({after.jump_url})",
             0xF1C40F,
-            [("Author", after.author.mention), ("Channel", after.channel.mention),
-             ("Before", before.content[:900] or "-"), ("After", after.content[:900] or "-")])
+            [("Author", f"{after.author.mention}\n`{after.author.id}`"),
+             ("Channel", after.channel.mention),
+             ("Before", before.content[:900] or "-"), ("After", after.content[:900] or "-")],
+            member=after.author)
 
     async def on_guild_channel_create(self, channel):
+        entry = await self._audit(channel.guild, discord.AuditLogAction.channel_create,
+                                  channel.id)
+        by = entry.user.mention if entry and entry.user else "?"
+        name = channel.mention if hasattr(channel, "mention") else f"#{channel.name}"
         await self.event_log(channel.guild, "server", "➕ Channel created",
-                             f"{channel.mention if hasattr(channel, 'mention') else channel.name}",
-                             0x2ECC71)
+                             f"Channel {name} was created.", 0x2ECC71,
+                             [("Channel", name), ("By", by)])
 
     async def _nuke_from_audit(self, guild, action, target_id, label):
         if guild.id in self.building:
@@ -469,17 +541,31 @@ class ServerBot(discord.Client):
     async def on_guild_channel_delete(self, channel):
         asyncio.create_task(self._nuke_from_audit(
             channel.guild, discord.AuditLogAction.channel_delete, channel.id, "channel deletion"))
+        await asyncio.sleep(1.5)  # let the audit log catch up
+        entry = await self._audit(channel.guild, discord.AuditLogAction.channel_delete,
+                                  channel.id)
+        by = entry.user.mention if entry and entry.user else "?"
         await self.event_log(channel.guild, "server", "➖ Channel deleted",
-                             f"#{channel.name}", 0xE74C3C, ping_staff=True)
+                             f"Channel #{channel.name} was deleted.", 0xE74C3C,
+                             [("Channel", f"#{channel.name}"), ("By", by)],
+                             ping_staff=True)
 
     async def on_guild_role_create(self, role):
-        await self.event_log(role.guild, "server", "➕ Role created", role.mention, 0x2ECC71)
+        entry = await self._audit(role.guild, discord.AuditLogAction.role_create, role.id)
+        by = entry.user.mention if entry and entry.user else "?"
+        await self.event_log(role.guild, "server", "➕ Role created",
+                             f"Role {role.mention} was created.", 0x2ECC71,
+                             [("Role", role.mention), ("By", by)])
 
     async def on_guild_role_delete(self, role):
         asyncio.create_task(self._nuke_from_audit(
             role.guild, discord.AuditLogAction.role_delete, role.id, "role deletion"))
-        await self.event_log(role.guild, "server", "➖ Role deleted", role.name, 0xE74C3C,
-                             ping_staff=True)
+        await asyncio.sleep(1.5)  # let the audit log catch up
+        entry = await self._audit(role.guild, discord.AuditLogAction.role_delete, role.id)
+        by = entry.user.mention if entry and entry.user else "?"
+        await self.event_log(role.guild, "server", "➖ Role deleted",
+                             f"Role **{role.name}** was deleted.", 0xE74C3C,
+                             [("Role", role.name), ("By", by)], ping_staff=True)
 
     async def on_message(self, message):
         if message.author.bot or not message.guild:
