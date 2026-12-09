@@ -22,6 +22,9 @@ class DB:
             "CREATE TABLE IF NOT EXISTS xp(guild INTEGER, user INTEGER, xp INTEGER DEFAULT 0,"
             " last REAL DEFAULT 0, PRIMARY KEY(guild, user))")
         self.conn.execute(
+            "CREATE TABLE IF NOT EXISTS voice_time(guild INTEGER, user INTEGER,"
+            " minutes INTEGER DEFAULT 0, PRIMARY KEY(guild, user))")
+        self.conn.execute(
             "CREATE TABLE IF NOT EXISTS warns(id INTEGER PRIMARY KEY AUTOINCREMENT,"
             " guild INTEGER, user INTEGER, reason TEXT, ts REAL)")
         self.conn.commit()
@@ -41,6 +44,21 @@ class DB:
             (guild, user, new, now, new, now))
         self.conn.commit()
         return xp, new
+
+    def add_voice_minutes(self, guild, user, minutes):
+        """Add voice minutes; returns the new cumulative total for the member."""
+        self.conn.execute(
+            "INSERT INTO voice_time(guild, user, minutes) VALUES(?,?,?) "
+            "ON CONFLICT(guild, user) DO UPDATE SET minutes=minutes+excluded.minutes",
+            (guild, user, minutes))
+        self.conn.commit()
+        return self.voice_minutes(guild, user)
+
+    def voice_minutes(self, guild, user):
+        row = self.conn.execute(
+            "SELECT minutes FROM voice_time WHERE guild=? AND user=?",
+            (guild, user)).fetchone()
+        return row[0] if row else 0
 
     def rank(self, guild, user):
         row = self.conn.execute(

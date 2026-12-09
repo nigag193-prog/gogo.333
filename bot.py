@@ -41,6 +41,18 @@ def _welcome_banner():
 INVITE_RE = re.compile(r"(discord\.gg|discord(app)?\.com/invite)/\w+", re.I)
 LINK_RE = re.compile(r"https?://\S+", re.I)
 
+# ---------- XP / level roles ----------
+# Message XP: 15-25 per message (60s cooldown, see give_xp).
+# Voice XP: 20 XP per 10 voice minutes. 60 total voice minutes -> ⭐ HR XP.
+# Level 10 -> ⭐ HR XP as well. Ladder roles ⭐ Level 1..10, one at a time.
+VOICE_XP_PER_10_MIN = 20
+HR_XP_VOICE_MINUTES = 60
+HR_XP_LEVEL = 10
+LEVEL_LADDER_MAX = 10
+HR_XP_ROLE_NAME = "⭐ HR XP"
+LEVEL_ROLE_COLOURS = {1: 0x9B59B6, 2: 0x8E44AD, 3: 0x6C3483, 4: 0x2E86C1, 5: 0x3498DB,
+                      6: 0x1ABC9C, 7: 0x2ECC71, 8: 0xF1C40F, 9: 0xF39C12, 10: 0xFFD700}
+
 PERMS = {
     # 👑 Owner: full administrator
     "admin": discord.Permissions(administrator=True),
@@ -148,6 +160,7 @@ class ServerBot(discord.Client):
         self.config = load_config()
         self.db = DB(os.path.join(APP_DIR, "data.db"))
         self.history = defaultdict(deque)
+        self._voice_join = {}  # (guild_id, user_id) -> time.time() of voice join
         self.mass = defaultdict(deque)   # (guild, executor) -> timestamps of kicks/bans
         self.building = set()            # guilds being built: no event logs meanwhile
         self.tree = app_commands.CommandTree(self)
@@ -424,6 +437,60 @@ class ServerBot(discord.Client):
                              [self._member_field(user), ("By", by),
                               ("Reason", reason)], member=user)
 
+
+    @staticmethod
+    def _is_protected_xp_role(role):
+        """HR XP and ladder roles: only the Owner / a Founder / the bot may remove them."""
+        return role.name == HR_XP_ROLE_NAME or role.name.startswith("⭐ Level ")
+
+    def _is_founder_or_owner(self, guild, member):
+        """member: a guild Member (the executor). True for the guild owner or a Founder."""
+        if member is None:
+            return False
+        if member.id == guild.owner_id:
+            return True
+        return any("founder" in r.name.casefold() for r in getattr(member, "roles", []))
+
+    async def _guard_xp_roles(self, before, after, removed):
+        """Restore protected XP roles removed by someone who may not remove them.
+
+        Returns the list of removals that really happened (restored ones taken out).
+        Allowed removers: the guild owner, a Founder, and the bot itself (it swaps
+        ladder roles on level-up). Unknown executor -> restore (safe default)."""
+        guild = after.guild
+        protected = [r for r in removed if self._is_protected_xp_role(r)]
+        if not protected:
+            return removed
+        await asyncio.sleep(1.5)  # let the audit log catch up
+        entry = await self._audit(guild, discord.AuditLogAction.member_update, after.id)
+        executor = entry.user if entry else None
+        allowed = False
+        if executor is not None:
+            if self.user and executor.id == self.user.id:
+                allowed = True
+            elif executor.id == guild.owner_id:
+                allowed = True
+            else:
+                allowed = self._is_founder_or_owner(guild, guild.get_member(executor.id))
+        still_removed = list(removed)
+        for role in protected:
+            if allowed:
+                continue
+            try:
+                await after.add_roles(role, reason="GOGO: protected XP role")
+            except discord.HTTPException:
+                continue
+            still_removed.remove(role)
+            await self.event_log(
+                guild, "mod", "🛡️ Protected role removal blocked",
+                f"{after.mention} keeps {role.mention}: only the Owner or a Founder may remove it.",
+                0xF39C12,
+                [self._member_field(after), ("Role", role.mention),
+                 ("Removed by", executor.mention if executor else "unknown"),
+                 ("Action", "Role restored")],
+                member=after)
+        return still_removed
+
     async def on_member_update(self, before, after):
         guild = after.guild
         if guild.id in self.building or self.external(guild, "logs"):
@@ -447,6 +514,7 @@ class ServerBot(discord.Client):
                                      member=after)
         added = [r for r in after.roles if r not in before.roles]
         removed = [r for r in before.roles if r not in after.roles]
+        removed = await self._guard_xp_roles(before, after, removed)
         if added or removed:
             fields = []
             if added:
@@ -468,6 +536,8 @@ class ServerBot(discord.Client):
     async def on_voice_state_update(self, member, before, after):
         if before.channel != after.channel:
             await assistant.on_voice(self, member, before, after)
+        if not member.bot:
+            await self._track_voice_time(member, before, after)
         if before.channel == after.channel:
             return
         guild = member.guild
@@ -622,9 +692,215 @@ class ServerBot(discord.Client):
         await self.guild_log(message.guild, f"Anti-spam ({reason}): {message.author}")
         return True
 
+
+    # ---------- XP / level roles ----------
+    def _levels_enabled(self, guild):
+        lv = self.gcfg(guild).get("levels")
+        return bool(lv and lv.get("enabled") and not self.external(guild, "levels"))
+
+    @staticmethod
+    def _is_afk_channel(channel):
+        return channel is not None and "afk" in channel.name.casefold()
+
+    async def _ensure_level_role(self, guild, level):
+        """⭐ Level N role (auto-created, gradient purple -> gold), stored in config."""
+        lv = self.gcfg(guild).setdefault("levels", {})
+        ladder = lv.setdefault("ladder_roles", {})
+        role = guild.get_role(int(ladder.get(str(level)) or 0))
+        if role is None:
+            role = discord.utils.get(guild.roles, name=f"⭐ Level {level}")
+        if role is None:
+            try:
+                role = await guild.create_role(
+                    name=f"⭐ Level {level}",
+                    colour=discord.Colour(LEVEL_ROLE_COLOURS.get(level, 0xFFD700)),
+                    hoist=True, mentionable=False,
+                    permissions=discord.Permissions.none(),
+                    reason="GOGO level reward")
+            except discord.HTTPException:
+                return None
+            ladder[str(level)] = role.id
+            self.persist()
+            top = guild.me.top_role
+            if top is not None and role.position >= top.position:
+                try:
+                    await role.edit(position=top.position - 1, reason="GOGO level reward")
+                except discord.HTTPException:
+                    pass
+        elif str(ladder.get(str(level))) != str(role.id):
+            ladder[str(level)] = role.id
+            self.persist()
+        return role
+
+    async def _hr_xp_role(self, guild):
+        """⭐ HR XP role (auto-created, gold, hoisted), stored in config."""
+        lv = self.gcfg(guild).setdefault("levels", {})
+        role = guild.get_role(int(lv.get("hr_xp_role_id") or 0))
+        if role is None:
+            role = discord.utils.get(guild.roles, name=HR_XP_ROLE_NAME)
+        if role is None:
+            try:
+                role = await guild.create_role(
+                    name=HR_XP_ROLE_NAME, colour=discord.Colour(0xFFD700),
+                    hoist=True, mentionable=True,
+                    permissions=discord.Permissions.none(),
+                    reason="GOGO HR XP reward")
+            except discord.HTTPException:
+                return None
+            lv["hr_xp_role_id"] = role.id
+            self.persist()
+            top = guild.me.top_role
+            if top is not None and role.position >= top.position:
+                try:
+                    await role.edit(position=top.position - 1, reason="GOGO HR XP reward")
+                except discord.HTTPException:
+                    pass
+        elif lv.get("hr_xp_role_id") != role.id:
+            lv["hr_xp_role_id"] = role.id
+            self.persist()
+        return role
+
+    async def _dm(self, member, embed):
+        try:
+            await member.send(embed=embed)
+        except (discord.Forbidden, discord.HTTPException):
+            self.log(f"[levels] could not DM {member} (DMs closed?)")
+
+    async def _award_hr_xp(self, guild, member, reason, level=None, xp=None, voice_minutes=None):
+        """Give ⭐ HR XP once, with a DM and a log. Returns True when newly awarded."""
+        if not self._levels_enabled(guild):
+            return False
+        role = await self._hr_xp_role(guild)
+        if role is None or role in member.roles:
+            return False
+        try:
+            await member.add_roles(role, reason="GOGO: HR XP reward")
+        except discord.HTTPException:
+            return False
+        if level is None or xp is None:
+            _pos, xp = self.db.rank(guild.id, member.id)
+            if level is None:
+                level = level_for(xp)
+        if voice_minutes is None:
+            voice_minutes = self.db.voice_minutes(guild.id, member.id)
+        emb = discord.Embed(
+            title="⭐ You earned the HR XP role!",
+            description=(f"Mabrouk {member.mention}! You earned **{HR_XP_ROLE_NAME}** in "
+                         f"**{guild.name}** because you are very active. 🎉"),
+            colour=discord.Colour(0xFFD700))
+        emb.add_field(name="Reason", value=reason, inline=False)
+        emb.add_field(name="Level", value=str(level), inline=True)
+        emb.add_field(name="Total XP", value=str(xp), inline=True)
+        emb.add_field(name="Voice minutes", value=str(voice_minutes), inline=True)
+        await self._dm(member, emb)
+        await self.event_log(
+            guild, "members", "⭐ HR XP role awarded",
+            f"{member.mention} earned {role.mention} for being very active.",
+            0xFFD700,
+            [self._member_field(member), ("Level", str(level)),
+             ("Total XP", str(xp)), ("Voice minutes", str(voice_minutes)),
+             ("Reason", reason), ("Role", role.mention)],
+            member=member)
+        return True
+
+    async def _on_level_up(self, guild, member, level, xp, announce_channel=None):
+        """Everything that happens on a level-up: announce, legacy rewards, ladder role, HR XP, DM + log."""
+        lv = self.gcfg(guild).get("levels") or {}
+        channel = announce_channel
+        if channel is None:
+            channel = guild.get_channel(lv.get("channel_id") or 0)
+        if channel is not None:
+            try:
+                await channel.send(f"{member.mention} reached level {level}!")
+            except discord.HTTPException:
+                pass
+        for reward in lv.get("roles", []):
+            role = guild.get_role(reward["role_id"])
+            if role and level >= reward["level"] and role not in member.roles:
+                try:
+                    await member.add_roles(role, reason="level reward")
+                except discord.HTTPException:
+                    pass
+        ladder_level = min(level, LEVEL_LADDER_MAX)
+        if ladder_level >= 1:
+            role = await self._ensure_level_role(guild, ladder_level)
+            if role is not None:
+                try:
+                    if role not in member.roles:
+                        await member.add_roles(role, reason="GOGO level reward")
+                    lower = [r for r in list(member.roles)
+                             if r.name.startswith("⭐ Level ") and r != role]
+                    if lower:
+                        await member.remove_roles(*lower, reason="GOGO level reward")
+                except discord.HTTPException:
+                    pass
+        emb = discord.Embed(
+            title=f"🎉 You reached Level {level}!",
+            description=(f"Mabrouk {member.mention}! You reached **Level {level}** in "
+                         f"**{guild.name}**. Your new role is ⭐ Level {ladder_level}."),
+            colour=discord.Colour(LEVEL_ROLE_COLOURS.get(ladder_level, 0xFFD700)))
+        emb.add_field(name="Total XP", value=str(xp), inline=True)
+        await self._dm(member, emb)
+        await self.event_log(
+            guild, "members", "⬆️ Level up",
+            f"{member.mention} reached level {level}.",
+            LEVEL_ROLE_COLOURS.get(ladder_level, 0xFFD700),
+            [self._member_field(member), ("Level", str(level)),
+             ("Total XP", str(xp)),
+             ("Role", f"⭐ Level {ladder_level}")],
+            member=member)
+        if level >= HR_XP_LEVEL:
+            await self._award_hr_xp(guild, member, f"Reached Level {HR_XP_LEVEL}",
+                                    level=level, xp=xp)
+
+    async def _bank_voice_time(self, guild, member, start, now):
+        """Bank a finished voice session: minutes to the DB, XP, level-up, HR XP."""
+        minutes = int((now - start) // 60)
+        if minutes < 1:
+            return
+        total = self.db.add_voice_minutes(guild.id, member.id, minutes)
+        xp_gain = (minutes // 10) * VOICE_XP_PER_10_MIN
+        new_xp = None
+        if xp_gain:
+            res = self.db.add_xp(guild.id, member.id, xp_gain, cooldown=0)
+            if res:
+                old, new_xp = res
+                if level_for(new_xp) > level_for(old):
+                    await self._on_level_up(guild, member, level_for(new_xp), new_xp)
+        if total >= HR_XP_VOICE_MINUTES:
+            if new_xp is None:
+                _pos, new_xp = self.db.rank(guild.id, member.id)
+            await self._award_hr_xp(guild, member,
+                                    f"{HR_XP_VOICE_MINUTES} minutes in voice",
+                                    xp=new_xp, voice_minutes=total)
+
+    async def _track_voice_time(self, member, before, after):
+        """Track voice sessions for voice XP. Mute/deafen and channel moves keep the timer;
+        AFK time is not counted. A bot restart loses the session in progress."""
+        guild = member.guild
+        key = (guild.id, member.id)
+        if not self._levels_enabled(guild):
+            self._voice_join.pop(key, None)
+            return
+        now = time.time()
+        if before.channel is None and after.channel is not None:
+            if not self._is_afk_channel(after.channel):
+                self._voice_join[key] = now
+        elif after.channel is None:
+            start = self._voice_join.pop(key, None)
+            if start is not None:
+                await self._bank_voice_time(guild, member, start, now)
+        elif before.channel is not None and after.channel is not None:
+            if self._is_afk_channel(after.channel):
+                start = self._voice_join.pop(key, None)
+                if start is not None:
+                    await self._bank_voice_time(guild, member, start, now)
+            elif self._is_afk_channel(before.channel):
+                self._voice_join[key] = now
+            # otherwise: plain move, keep the timer running
+
     async def give_xp(self, message):
-        lv = self.gcfg(message.guild).get("levels")
-        if not lv or not lv.get("enabled") or self.external(message.guild, "levels"):
+        if not self._levels_enabled(message.guild):
             return
         res = self.db.add_xp(message.guild.id, message.author.id, random.randint(15, 25))
         if not res:
@@ -632,19 +908,8 @@ class ServerBot(discord.Client):
         old, new = res
         if level_for(new) <= level_for(old):
             return
-        level = level_for(new)
-        channel = message.guild.get_channel(lv.get("channel_id") or 0) or message.channel
-        try:
-            await channel.send(f"{message.author.mention} reached level {level}!")
-        except discord.HTTPException:
-            pass
-        for reward in lv.get("roles", []):
-            role = message.guild.get_role(reward["role_id"])
-            if role and level >= reward["level"] and role not in message.author.roles:
-                try:
-                    await message.author.add_roles(role, reason="level reward")
-                except discord.HTTPException:
-                    pass
+        await self._on_level_up(message.guild, message.author, level_for(new), new,
+                                message.channel)
 
     # ---------- helpers for the GUI ----------
     async def _guild(self, guild_id):

@@ -63,6 +63,14 @@ If `/music` says "YouTube blocked this video (bot check)", YouTube is asking for
 3. `/get panel` — posts the **REACT TO GET YOUR ROLE** panel: one line per role (`emoji | @role`), the gold HERMANOS COMMUNITY banner (`hermanos_banner.png`), and one reaction per role.
 
 React to get a role, remove your reaction to drop it again. The panel holds at most **20 roles** (Discord reaction limit); any extra roles stay available via the private `/get role` menu. Custom emojis must be from this server.
+
+## XP, voice time and level roles
+
+- **Messages:** 15–25 XP per message (60s cooldown). **Voice:** 20 XP per 10 minutes in a voice channel (AFK time does not count, bots do not count). Level = `sqrt(XP / 50)`.
+- **Ladder roles:** on every level-up the bot auto-creates (if missing) and gives the role **⭐ Level 1** … **⭐ Level 10** (gradient purple → gold, hoisted), and removes the lower ladder roles, so only the highest one shows. Above level 10 you keep ⭐ Level 10.
+- **⭐ HR XP:** awarded when a member reaches **60 total minutes in voice** or **Level 10**. On award, the member gets a **DM** ("Mabrouk, you earned ⭐ HR XP…") and a gold log in the members log channel ("⭐ HR XP role awarded", with Level / Total XP / Voice minutes / Reason). Every level-up also sends a short DM + a "⬆️ Level up" log.
+- **Protection:** only the **Owner** and a **Founder** (role name containing "founder", e.g. 💫 [HR] Founder) may remove ⭐ HR XP or a ⭐ Level role. If anyone else removes one, the bot puts it back immediately and logs "🛡️ Protected role removal blocked" in the mod log. The bot itself is allowed (it swaps ladder roles on level-up).
+- **Setup:** nothing to do — the roles are created automatically. Just make sure the bot's own role is **above** the level roles in Server Settings → Roles, or it cannot assign them. If `levels` is disabled in the config, message XP, voice XP, ladder roles and HR XP all stop. A bot restart loses the voice session in progress (only the minutes since the last join are lost, not the saved total).
 - **Voice/music** — `music.py` (YouTube via `yt-dlp`, needs `yt-dlp` from `requirements.txt`), `voice247.py` (`/stay`), `quran.py` (Quran radio 24/7).
 - **Info panels** — `weather.py`, `prayer.py`, `currency.py`, `football.py`, `freegames.py`, `deals.py`, `live.py` (each: `/x setup #channel` + update loop).
 - **Server builder** — `builder.py` (AI blueprint from text/screenshots), `onboard.py` (auto-setup on join), `bot.py:apply_blueprint/export_server`.
