@@ -55,6 +55,14 @@ If `/music` says "YouTube blocked this video (bot check)", YouTube is asking for
 - **Moderation/protection** — `modules.py`, `protection.py` (backup/restore, anti-nuke, server lock), `antispam_guard.py` (SpamShield), `smartmod.py` (AI moderation, off by default), `rolesys.py` (insult filter, Warn 1/2/3).
 - **Levels/economy (`extras.py`, `bot.py`)** — XP, coins, `/daily` (24h), `/shop`, LFG, starboard.
 - **Roles (`getroles.py`, `rolecard.py`)** — `/get role/config/panel`, animated role cards.
+
+## Reaction roles panel
+
+1. `/get config` — choose which roles members can claim (max 100).
+2. `/get emoji role:@Team emoji:✅` (optional) — set the emoji of one role. A normal emoji, or a custom emoji from this server (`<:name:123…>`). Without a chosen emoji, a default one is used.
+3. `/get panel` — posts the **REACT TO GET YOUR ROLE** panel: one line per role (`emoji | @role`), the gold HERMANOS COMMUNITY banner (`hermanos_banner.png`), and one reaction per role.
+
+React to get a role, remove your reaction to drop it again. The panel holds at most **20 roles** (Discord reaction limit); any extra roles stay available via the private `/get role` menu. Custom emojis must be from this server.
 - **Voice/music** — `music.py` (YouTube via `yt-dlp`, needs `yt-dlp` from `requirements.txt`), `voice247.py` (`/stay`), `quran.py` (Quran radio 24/7).
 - **Info panels** — `weather.py`, `prayer.py`, `currency.py`, `football.py`, `freegames.py`, `deals.py`, `live.py` (each: `/x setup #channel` + update loop).
 - **Server builder** — `builder.py` (AI blueprint from text/screenshots), `onboard.py` (auto-setup on join), `bot.py:apply_blueprint/export_server`.

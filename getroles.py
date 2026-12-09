@@ -1,23 +1,39 @@
-"""Self-service roles for ANY server: /get role, /get config, /get panel.
+"""Self-service roles for ANY server: /get role, /get config, /get panel, /get emoji.
 
   /get role     Everyone. A private menu: pick the roles you want to get (or drop).
   /get config   Admins (Manage Roles). GOGO lists EVERY role of the server, sorted and labelled, and you choose which ones
-                members may claim. Then it can post a public panel with a menu.
-  /get panel    Admins. Posts (or moves) the public panel in the current channel.
+                members may claim. Then it can post a public panel with reactions.
+  /get panel    Admins. Posts (or moves) the public REACTION panel in the current channel:
+                an embed "REACT TO GET YOUR ROLE" with one line per role ("emoji | @role"),
+                a HERMANOS COMMUNITY banner, and one reaction per role. React to get a
+                role, remove your reaction to drop it again. Max 20 roles per panel
+                (Discord reaction limit); more roles stay available via /get role.
+  /get emoji    Admins. Set the emoji of one role on the reaction panel:
+                /get emoji role:@Team emoji:✅  (unicode emoji, or a custom server emoji
+                like <:name:123456789>). Without a chosen emoji, a default one is used.
 
 Every role is classified:
    ✅ normal         anybody with Manage Roles can offer it
    ⚠️ powerful       has permissions like Kick/Ban/Manage...: ONLY THE SERVER OWNER can offer it (clearly marked)
    ⛔ not possible   Administrator roles (never offered), bot-managed roles, and roles ABOVE GOGO's role (Discord forbids it;
                      move GOGO's role up and they appear)
-Saved per server in guild_config.json -> "<server id>": {"getrole": {"role_ids": [...], "risky_ok": [...], ...}}
+Saved per server in guild_config.json -> "<server id>": {"getrole": {"role_ids": [...], "risky_ok": [...],
+"emojis": {"<role id>": "<emoji>"}, "channel_id": ..., "message_id": ...}}
 Servers that never ran /get config keep the previous behaviour, so nothing breaks. Every click re-checks the role.
 """
+import re
+from pathlib import Path
+
 import discord
 from discord import app_commands
 
 PAGE = 25                                         # options of one Discord select menu
-MAX_ROLES = 100                                   # 4 select menus in the public panel
+MAX_ROLES = 100                                   # 4 select menus in the /get role menu
+REACT_MAX = 20                                    # Discord allows at most 20 reactions per message
+PANEL_COLOR = 0xFFD700                            # gold (HERMANOS COMMUNITY banner colour)
+BANNER_FILE = Path(__file__).resolve().parent / "hermanos_banner.png"
+DEFAULT_EMOJIS = ["✅", "1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣",
+                  "🔟", "⭐", "🎮", "🎵", "🎨", "📚", "💎", "🔥", "🌟", "💜"]
 HARD_BLOCK = ("administrator",)
 RISKY = ("manage_guild", "manage_roles", "manage_channels", "manage_messages", "manage_webhooks", "manage_nicknames",
          "manage_expressions", "manage_emojis_and_stickers", "manage_threads", "manage_events", "kick_members", "ban_members",
@@ -99,6 +115,59 @@ def allowed_roles(bot, guild):
         return []
 
 
+def _stored_emojis(bot, guild):
+    """{"<role id>": "<emoji>"} chosen by an admin with /get emoji (may be empty)."""
+    cfg = (bot.config.get(str(guild.id)) or {}).get("getrole") or {}
+    out = {}
+    for k, v in (cfg.get("emojis") or {}).items():
+        if isinstance(v, str) and v.strip():
+            out[str(k)] = v.strip()
+    return out
+
+
+def _panel_pairs(bot, guild, roles):
+    """[(role, emoji)] for the reaction panel, at most REACT_MAX, emojis never repeated.
+
+    An admin-chosen emoji wins; otherwise the next unused default emoji is used.
+    A stored emoji already used by an earlier role falls back to a default one.
+    """
+    stored = _stored_emojis(bot, guild)
+    used, pairs, default_i = set(), [], 0
+    for role in roles[:REACT_MAX]:
+        emoji = stored.get(str(role.id))
+        if emoji is None or emoji in used:
+            while default_i < len(DEFAULT_EMOJIS) and DEFAULT_EMOJIS[default_i] in used:
+                default_i += 1
+            emoji = DEFAULT_EMOJIS[default_i] if default_i < len(DEFAULT_EMOJIS) else "✅"
+            default_i += 1
+        used.add(emoji)
+        pairs.append((role, emoji))
+    return pairs
+
+
+_CUSTOM_EMOJI_RE = re.compile(r"^<(?P<animated>a?):(?P<name>[A-Za-z0-9_]{2,32}):(?P<id>\d+)>$")
+
+
+def parse_emoji(text, guild):
+    """Validate an admin's emoji choice. Returns (emoji_str, None) or (None, error)."""
+    text = (text or "").strip()
+    if not text:
+        return None, "Give me an emoji, for example ✅ or a custom server emoji."
+    m = _CUSTOM_EMOJI_RE.match(text)
+    if m:
+        emoji = guild.get_emoji(int(m.group("id")))
+        if emoji is None:
+            return None, "That custom emoji is not from this server. Use an emoji of this server, or a normal emoji like ✅."
+        return (f"<a:{emoji.name}:{emoji.id}>" if emoji.animated else f"<:{emoji.name}:{emoji.id}>"), None
+    if text.startswith("<"):
+        return None, "That does not look like an emoji. Paste a normal emoji (✅) or a custom one from this server (<:name:123…>)."
+    if len(text) > 10 or any(c.isspace() for c in text):
+        return None, "Use a single emoji, for example ✅."
+    if all(ord(c) < 128 and (c.isalnum() or c in "_-") for c in text):
+        return None, "That looks like plain text, not an emoji. Paste a real emoji, for example ✅."
+    return text, None
+
+
 # ---------------------------------------------------------------- member side
 async def toggle(bot, interaction, role_ids):
     """Give the roles the member does not have, remove the ones he has. Only roles on the list are touched."""
@@ -146,11 +215,19 @@ def _options(roles, member=None):
     return out
 
 
-def panel_embed(roles, guild=None):
-    emb = discord.Embed(title="🎭  Get your roles", color=0x9B59B6,
-                        description="Use the menus below to **get** or **drop** a role.\nChoosing a role you already have removes it.")
-    emb.add_field(name="Available roles", value="\n".join(f"• {r.mention}" for r in roles)[:1000] or "None yet.", inline=False)
-    emb.set_footer(text="Self-service roles • powered by GOGO")
+def panel_embed(pairs, guild=None):
+    """Reaction panel embed: "REACT TO GET YOUR ROLE", one "emoji | @role" line per role.
+
+    pairs: [(role, emoji)] from _panel_pairs(). The HERMANOS COMMUNITY banner is
+    attached as an image by post_panel/refresh_panel (attachment://hermanos_banner.png).
+    """
+    lines = [f"{emoji}  |  {role.mention}" for role, emoji in pairs]
+    emb = discord.Embed(title="REACT TO GET YOUR ROLE", color=PANEL_COLOR,
+                        description="\n".join(lines) or "None yet.")
+    emb.description += ("\n\nReact to get a role — remove your reaction to drop it again.")
+    emb.set_footer(text="HERMANOS COMMUNITY • Self-service roles • powered by GOGO")
+    if BANNER_FILE.is_file():
+        emb.set_image(url="attachment://hermanos_banner.png")
     return emb
 
 
@@ -248,6 +325,7 @@ class ConfigView(discord.ui.View):
         if self.locked:
             lines.append(f"🔒 {len(self.locked)} powerful role(s) set by the owner are kept as they are.")
         lines.append(f"\n**Selected ({len(self.selected) + len(self.locked)}/{MAX_ROLES}):** " + (", ".join(names)[:600] or "*none*"))
+        lines.append("\nSet an emoji per role with `/get emoji` — react to get a role, react again to drop it. The panel holds at most 20 roles.")
         return "\n".join(lines)[:1990]
 
     async def _guard(self, interaction):
@@ -294,7 +372,9 @@ class ConfigView(discord.ui.View):
         old = cfg.get("getrole") or {}
         risky_ids = {r.id for r in self.survey["risky"]}
         ordered = [r.id for r in sorted(self.guild.roles, key=lambda x: x.position, reverse=True) if r.id in total]
-        cfg["getrole"] = {**old, "role_ids": ordered, "risky_ok": [i for i in ordered if i in risky_ids]}
+        emojis = {str(k): v for k, v in (old.get("emojis") or {}).items() if int(k) in set(ordered)}
+        cfg["getrole"] = {**old, "role_ids": ordered, "risky_ok": [i for i in ordered if i in risky_ids],
+                          "emojis": emojis}
         self.bot.persist()
         return True
 
@@ -321,14 +401,76 @@ class ConfigView(discord.ui.View):
         await interaction.edit_original_response(content=msg, view=None)
 
 
+def _banner():
+    """discord.File for the HERMANOS COMMUNITY banner, or None if it is missing."""
+    _ensure_banner()
+    return discord.File(str(BANNER_FILE), filename="hermanos_banner.png") if BANNER_FILE.is_file() else None
+
+
+def _ensure_banner():
+    """Generate hermanos_banner.png on the server if it is not in the repo.
+
+    The PNG is a binary file, so it is not committed with the code — the bot
+    draws it itself the first time a panel is posted (Pillow is already a
+    dependency). Gold "HERMANOS COMMUNITY" on a dark purple gradient.
+    """
+    if BANNER_FILE.is_file():
+        return
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+        w, h = 900, 150
+        top, bottom = (38, 16, 68), (16, 8, 34)
+        img = Image.new("RGB", (w, h))
+        px = img.load()
+        for y in range(h):
+            t = y / max(1, h - 1)
+            col = tuple(int(top[i] + (bottom[i] - top[i]) * t) for i in range(3))
+            for x in range(w):
+                px[x, y] = col
+        d = ImageDraw.Draw(img)
+        gold = (255, 215, 0)
+        d.rectangle([4, 4, w - 5, h - 5], outline=(120, 90, 0), width=2)
+        try:
+            font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 52)
+        except Exception:
+            font = ImageFont.load_default()
+        text = "HERMANOS COMMUNITY"
+        bbox = d.textbbox((0, 0), text, font=font)
+        tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+        x, y = (w - tw) // 2 - bbox[0], (h - th) // 2 - bbox[1] - 6
+        d.text((x + 3, y + 3), text, font=font, fill=(0, 0, 0))
+        d.text((x, y), text, font=font, fill=gold)
+        d.line([(w // 2 - 180, y + th + 12), (w // 2 + 180, y + th + 12)], fill=gold, width=3)
+        img.save(str(BANNER_FILE))
+    except Exception:
+        pass
+
+
+async def _add_panel_reactions(bot, msg, pairs):
+    """Add the panel reactions one by one. Returns [emoji, ...] that failed."""
+    failed = []
+    for _role, emoji in pairs:
+        try:
+            await msg.add_reaction(emoji)
+        except discord.HTTPException:
+            failed.append(emoji)
+            bot.log(f"[getroles] could not add reaction {emoji!r} to the panel (bad/unknown emoji?)")
+    return failed
+
+
 async def post_panel(bot, guild, channel):
+    """Post the REACTION panel: embed + HERMANOS banner + one reaction per role."""
     roles = allowed_roles(bot, guild)
     if not roles:
         return "⚠️ No roles are selected yet. Run `/get config` first."
+    pairs = _panel_pairs(bot, guild, roles)
+    banner = _banner()
     try:
-        msg = await channel.send(embed=panel_embed(roles, guild), view=PanelView(bot, roles))
+        msg = await channel.send(embed=panel_embed(pairs, guild),
+                                 file=banner) if banner else await channel.send(embed=panel_embed(pairs, guild))
     except discord.HTTPException as e:
         return f"❌ I could not post in {channel.mention}: {e}"
+    failed = await _add_panel_reactions(bot, msg, pairs)
     cfg = bot.config.setdefault(str(guild.id), {}).setdefault("getrole", {})
     old = (cfg.get("channel_id"), cfg.get("message_id"))
     cfg["channel_id"], cfg["message_id"] = channel.id, msg.id
@@ -339,19 +481,82 @@ async def post_panel(bot, guild, channel):
             await prev.delete()
         except discord.HTTPException:
             pass
-    return f"✅ Panel posted in {channel.mention}."
+    note = ""
+    if len(roles) > REACT_MAX:
+        note += (f"\n⚠️ Only the first {REACT_MAX} roles fit in a reaction panel (Discord limit). "
+                 f"The other {len(roles) - REACT_MAX} role(s) are still available via `/get role`.")
+    if failed:
+        note += f"\n⚠️ I could not add these reaction(s): {' '.join(failed)} — check them with `/get emoji`."
+    return f"✅ Reaction panel posted in {channel.mention}.{note}"
 
 
 async def refresh_panel(bot, guild):
+    """Re-render the panel after /get config or /get emoji: new embed, fresh reactions."""
     cfg = (bot.config.get(str(guild.id)) or {}).get("getrole") or {}
     ch = guild.get_channel(int(cfg["channel_id"])) if cfg.get("channel_id") else None
     if ch is None or not cfg.get("message_id"):
         return
     roles = allowed_roles(bot, guild)
+    pairs = _panel_pairs(bot, guild, roles)
     try:
         msg = await ch.fetch_message(int(cfg["message_id"]))
-        await msg.edit(embed=panel_embed(roles, guild), view=PanelView(bot, roles))
+        banner = _banner()
+        if banner:
+            await msg.edit(embed=panel_embed(pairs, guild), file=banner, view=None)
+        else:
+            await msg.edit(embed=panel_embed(pairs, guild), view=None)
+        try:
+            await msg.clear_reactions()
+        except discord.HTTPException:
+            pass
+        await _add_panel_reactions(bot, msg, pairs)
     except discord.HTTPException:
+        pass
+
+
+async def _handle_reaction(bot, payload, adding):
+    """React = get the role, remove the reaction = drop it again."""
+    if not payload.guild_id:
+        return
+    guild = bot.get_guild(payload.guild_id)
+    if guild is None:
+        return
+    cfg = (bot.config.get(str(guild.id)) or {}).get("getrole") or {}
+    if int(cfg.get("message_id") or 0) != payload.message_id:
+        return                                              # not the reaction panel
+    if bot.user is not None and payload.user_id == bot.user.id:
+        return                                              # the bot's own panel reactions
+    pairs = _panel_pairs(bot, guild, allowed_roles(bot, guild))
+    role = next((r for r, e in pairs if str(payload.emoji) == e), None)
+    if role is None:
+        return                                              # reaction is not one of the panel emojis
+    member = guild.get_member(payload.user_id)
+    if member is None:
+        try:
+            member = await guild.fetch_member(payload.user_id)
+        except discord.HTTPException:
+            return
+    if member is None or member.bot:
+        return
+    if not giveable(guild, role) or risk(role) == "blocked":
+        return
+    try:
+        if adding:
+            if role in member.roles:
+                return
+            await member.add_roles(role, reason="/get panel reaction")
+            change = f"+ {role.name}"
+        else:
+            if role not in member.roles:
+                return
+            await member.remove_roles(role, reason="/get panel reaction removed")
+            change = f"- {role.name}"
+    except discord.HTTPException:
+        return
+    try:
+        await bot.event_log(guild, "members", "🎭 Self-service roles",
+                            f"{member.mention}: {change}", 0x9B59B6, member=member)
+    except Exception:
         pass
 
 
@@ -396,6 +601,32 @@ def register(bot):
         await inter.response.defer(ephemeral=True)
         await inter.followup.send(await post_panel(bot, inter.guild, inter.channel), ephemeral=True)
 
+    @group.command(name="emoji", description="(Admin) Set the emoji of one role on the reaction panel")
+    @app_commands.describe(role="The role this emoji gives", emoji="A normal emoji (✅) or a custom server emoji (<:name:123…>)")
+    async def get_emoji(inter: discord.Interaction, role: discord.Role, emoji: str):
+        if not can_configure(inter.user):
+            await inter.response.send_message("You need the **Manage Roles** permission.", ephemeral=True)
+            return
+        current = {r.id for r in allowed_roles(bot, inter.guild)}
+        if role.id not in current:
+            await inter.response.send_message(
+                f"❌ {role.mention} is not one of the self-service roles yet.\n"
+                "Select it first with `/get config`, then set its emoji.", ephemeral=True)
+            return
+        emoji_str, error = parse_emoji(emoji, inter.guild)
+        if error:
+            await inter.response.send_message(f"❌ {error}", ephemeral=True)
+            return
+        cfg = bot.config.setdefault(str(inter.guild.id), {}).setdefault("getrole", {})
+        cfg.setdefault("emojis", {})[str(role.id)] = emoji_str
+        bot.persist()
+        await refresh_panel(bot, inter.guild)
+        panel = bot.config[str(inter.guild.id)]["getrole"].get("message_id")
+        await inter.response.send_message(
+            f"✅ {emoji_str} is now the emoji for {role.mention}." + (
+                " The panel was updated." if panel else
+                " Use `/get panel` to post the panel."), ephemeral=True)
+
     bot.tree.add_command(group)
     started = {"v": False}
     original_on_ready = bot.on_ready
@@ -404,6 +635,28 @@ def register(bot):
         await original_on_ready()
         if not started["v"]:
             started["v"] = True
-            bot.add_view(PanelView(bot))                                   # the public panels survive a restart
+            # old select-menu panels (posted before the reaction panel) keep working
+            bot.add_view(PanelView(bot))
 
     bot.on_ready = on_ready
+
+    # Reaction roles: chain onto the bot's raw-reaction handlers the same way
+    # on_ready is wrapped above. bot.py's on_raw_reaction_add runs the starboard
+    # handler in extras; we keep it and add the panel handler after it.
+    # bot.py has no on_raw_reaction_remove, so ours is installed directly
+    # (or chained if another module installed one first).
+    _orig_add = bot.on_raw_reaction_add
+
+    async def _on_raw_reaction_add(payload):
+        await _orig_add(payload)
+        await _handle_reaction(bot, payload, True)
+
+    bot.on_raw_reaction_add = _on_raw_reaction_add
+    _orig_remove = getattr(bot, "on_raw_reaction_remove", None)
+
+    async def _on_raw_reaction_remove(payload):
+        if _orig_remove is not None:
+            await _orig_remove(payload)
+        await _handle_reaction(bot, payload, False)
+
+    bot.on_raw_reaction_remove = _on_raw_reaction_remove
