@@ -381,7 +381,7 @@ def register(bot):
         eco = conf(bot, interaction.guild, "economy")
         gid, uid = interaction.guild.id, interaction.user.id
         b, _, ld = _row(bot.db.conn, gid, uid)
-        wait = 20 * 3600 - (time.time() - ld)
+        wait = 24 * 3600 - (time.time() - ld)
         if wait > 0:
             await interaction.response.send_message(
                 f"Come back in {int(wait // 3600)}h {int(wait % 3600 // 60)}m.", ephemeral=True)

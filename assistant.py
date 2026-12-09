@@ -9,7 +9,7 @@ import requests
 from discord import app_commands
 
 CATCH = "server hermanos a9wad server"          # forced catchphrase in every reply
-COOLDOWN = 0.1                                     # seconds between questions per user
+COOLDOWN = 5.0                                     # seconds between questions per user
 # Newest first; each is tried until one answers (quota / overload / retired).
 MODELS = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
 GEMINI_URL = ("https://generativelanguage.googleapis.com/v1beta/models/"

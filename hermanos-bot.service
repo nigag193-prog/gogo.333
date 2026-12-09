@@ -1,1 +1,17 @@
+[Unit]
+Description=GOGO Discord Bot (HERMANOS)
+After=network-online.target
+Wants=network-online.target
 
+[Service]
+Type=simple
+# Beddel /opt/gogo.333 l-path fin kayn l repo f VPS dyalek.
+WorkingDirectory=/opt/gogo.333
+ExecStart=/usr/bin/python3 /opt/gogo.333/run_bot.py
+# .env kayt9ra men WorkingDirectory (run_bot.py kay9rah men hna).
+Restart=on-failure
+RestartSec=10
+# Logs: journalctl -u hermanos-bot -f
+
+[Install]
+WantedBy=multi-user.target

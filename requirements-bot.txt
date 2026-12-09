@@ -5,3 +5,4 @@ PyNaCl
 davey
 edge-tts
 imageio-ffmpeg
+yt-dlp

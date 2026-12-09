@@ -1,0 +1,55 @@
+# GOGO.333 — Discord Bot (HERMANOS)
+
+All-in-one Discord bot in Python (`discord.py`) for the HERMANOS server: AI assistant, moderation, protection, levels/economy, voice/music, and info panels (weather, prayer, Quran, football, currency, free games, deals, live streams).
+
+## Run the bot (server / VPS)
+
+```bash
+git clone https://github.com/nigag193-prog/gogo.333.git
+cd gogo.333
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env   # 3emmer DISCORD_TOKEN o GEMINI_API_KEY, ma t-pushi-ch .env
+python3 run_bot.py
+```
+
+`run_bot.py` is the 24/7 entry point: it reads `.env`, builds `guild_config.json` from `make_config.json` + `servers/*.json`, and registers all modules. Each module is optional — if one fails to load, the bot logs the error and keeps running.
+
+`main.py` is a separate desktop GUI (CustomTkinter) — "AI Server Builder" — to generate a server blueprint with AI and build it on Discord. It is not the bot itself.
+
+## Setup
+
+- Discord Developer Portal: enable the **Server Members** and **Message Content** intents for your bot, then invite it with the permissions it needs.
+- Copy `.env.example` to `.env` and fill in at least `DISCORD_TOKEN` and `GEMINI_API_KEY`.
+- Optional: `gemini_keys.txt` (one Gemini key per line) gives each server its own key; `FOOTBALL_DATA_KEY`, Twitch/Kick keys are only needed for football/live panels.
+- `guild_config.json` in this repo is a blueprint/snapshot of the HERMANOS server (identical to `make_config.json`). At runtime `run_bot.py` rewrites it in per-guild format — `make_config.json` is the real blueprint, do not delete it.
+
+## Deploy on a VPS (systemd)
+
+```bash
+sudo cp hermanos-bot.service /etc/systemd/system/
+# Beddel WorkingDirectory/ExecStart f l-file l-path dyal repo f VPS dyalek.
+sudo systemctl daemon-reload
+sudo systemctl enable --now hermanos-bot
+sudo journalctl -u hermanos-bot -f
+```
+
+On bot-hosting / panel hosts without systemd, set the start command to `python3 run_bot.py`, install `requirements.txt`, and put `.env` + keys on the server (never in the repo).
+
+## Main systems
+
+- **Ask GOGO (`assistant.py`)** — multilingual AI assistant in `#ask-gogo`, per-member threads, custom voice channels (`/vc`), `/faq`.
+- **Owner AI (`owner_ai.py`)** — owner-only commands in Darija: warn/kick/ban/mute, roles, channels, announcements, TTS, `undo` (24h). Dangerous actions ask for confirmation.
+- **Moderation/protection** — `modules.py`, `protection.py` (backup/restore, anti-nuke, server lock), `antispam_guard.py` (SpamShield), `smartmod.py` (AI moderation, off by default), `rolesys.py` (insult filter, Warn 1/2/3).
+- **Levels/economy (`extras.py`, `bot.py`)** — XP, coins, `/daily` (24h), `/shop`, LFG, starboard.
+- **Roles (`getroles.py`, `rolecard.py`)** — `/get role/config/panel`, animated role cards.
+- **Voice/music** — `music.py` (YouTube via `yt-dlp`, needs `yt-dlp` from `requirements.txt`), `voice247.py` (`/stay`), `quran.py` (Quran radio 24/7).
+- **Info panels** — `weather.py`, `prayer.py`, `currency.py`, `football.py`, `freegames.py`, `deals.py`, `live.py` (each: `/x setup #channel` + update loop).
+- **Server builder** — `builder.py` (AI blueprint from text/screenshots), `onboard.py` (auto-setup on join), `bot.py:apply_blueprint/export_server`.
+
+## Notes / known gotchas
+
+- There are duplicated systems (anti-spam, anti-nuke, lockdown, `/get`) — they are kept as-is for now; unifying them needs testing before changing behaviour.
+- `guild_config.json` is overwritten at runtime; keep `make_config.json` as the blueprint.
+- Never commit `.env`, `gemini_keys.txt`, or `cookies.txt` — they are in `.gitignore`.

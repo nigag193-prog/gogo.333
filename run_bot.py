@@ -568,7 +568,6 @@ def main():
 
     for mod_name, hint in (("freegames", "/freegames #channel"), ("deals", "/deals #channel"),
                            ("live", "/live setup #channel, then members use /live add"),
-                           ("deals", "/deals #channel"),
                            ("voice247", "/stay (owner only) keeps the bot in a voice channel, /unstay to leave"),
                            ("protection", "/backup /restore /antinuke /serverlock /serverunlock (owner only)"),
                            ("kb", "knowledge base + memory: tell GOGO 'hfed bli ...' or 'zid #channel l ma3rifa'"),
