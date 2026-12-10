@@ -269,6 +269,86 @@ def config_ok(path):
         return False
 
 
+def _config_problem(path):
+    """Human-readable reason why a config file is not usable, or None."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+    except json.JSONDecodeError as e:
+        return f"invalid JSON ({e})"
+    except OSError as e:
+        return f"unreadable ({e})"
+    if not isinstance(d, dict):
+        return f"top level is {type(d).__name__}, not an object"
+    if not d:
+        return "empty object"
+    bad = [k for k, v in d.items() if not isinstance(v, dict)]
+    if bad:
+        return "these top-level entries are not per-server objects: " + ", ".join(map(str, bad[:5]))
+    return None
+
+
+def _load_config_file(path):
+    """(config dict, problem or None): load a guild_config-style file."""
+    problem = _config_problem(path)
+    if problem is not None:
+        return None, problem
+    with open(path, encoding="utf-8") as f:
+        return json.load(f), None
+
+
+def _salvage_config(path):
+    """Keep the per-server dicts of a file whose shape is wrong, drop the
+    rest. Returns ({...}, [dropped keys]) or (None, []) if it is not JSON.
+    A truncated file cannot be salvaged this way: its JSON does not parse
+    at all, and guessing where a half-written server entry ends would risk
+    restoring a silently incomplete config. The .bak (written before every
+    save) is the reliable fallback for that case."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return None, []
+    if not isinstance(d, dict):
+        return None, []
+    good = {k: v for k, v in d.items() if isinstance(v, dict)}
+    dropped = [k for k, v in d.items() if not isinstance(v, dict)]
+    return (good if good else None), dropped
+
+
+def _atomic_write_json(path, data):
+    """Write JSON atomically: temp file in the SAME directory + flush +
+    fsync + os.replace. If the process dies mid-write, the old file stays
+    intact — the file is never left truncated/half-written."""
+    tmp = f"{path}.tmp-{os.getpid()}"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _save_config_atomic(path, data):
+    """Save a guild config atomically, keeping the previous good file as
+    <path>.bak first (same rule as bot.py save_config)."""
+    try:
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as f:
+                old = json.load(f)
+            if isinstance(old, dict) and old:
+                _atomic_write_json(path + ".bak", old)
+    except (OSError, ValueError):
+        pass    # no usable old file to back up: just write the new one
+    _atomic_write_json(path, data)
+
+
 def load_blueprints():
     """{server_id: (path, blueprint)} from make_config.json + servers/*.json"""
     paths = []
@@ -291,14 +371,42 @@ def load_blueprints():
 
 def ensure_config(token):
     path = os.path.join(DATA_DIR, "guild_config.json")
+    bak = path + ".bak"
+    invalid = path.replace(".json", ".invalid.json")
     allcfg = {}
     if os.path.exists(path):
         if config_ok(path):
             with open(path, encoding="utf-8") as f:
                 allcfg = json.load(f)
         else:
-            os.replace(path, path.replace(".json", ".invalid.json"))
-            print("[config] the old guild_config.json was not valid: renamed to guild_config.invalid.json")
+            print(f"[config] guild_config.json is not usable: {_config_problem(path)}")
+            os.replace(path, invalid)
+            print("[config] renamed it to guild_config.invalid.json")
+            # Recovery, in order: the backup, then the renamed file itself.
+            # A truncated file cannot be parsed at all, so the .bak
+            # (written before every save) is the reliable fallback.
+            for cand in (bak, invalid):
+                if not os.path.exists(cand):
+                    continue
+                recovered, cand_problem = _load_config_file(cand)
+                if recovered is not None:
+                    allcfg = recovered
+                    print(f"[config] recovered the config from {os.path.basename(cand)} "
+                          f"({len(allcfg)} server(s))")
+                    break
+                print(f"[config] {os.path.basename(cand)} is not usable either: {cand_problem}")
+            else:
+                # Last resort: keep the per-server dicts of a file whose
+                # shape is wrong, instead of losing every server at once.
+                salvaged, dropped = _salvage_config(invalid)
+                if salvaged:
+                    allcfg = salvaged
+                    print(f"[config] salvaged {len(allcfg)} server(s) from guild_config.invalid.json, "
+                          f"dropped non-server entries: {', '.join(map(str, dropped))}")
+            if allcfg:
+                _save_config_atomic(path, allcfg)
+            else:
+                print("[config] nothing could be recovered: rebuilding from the blueprint")
     known = load_blueprints()
     if not known and not allcfg:
         print("[config] no guild_config.json and no server JSON found: the server features will stay off.")
@@ -320,8 +428,7 @@ def ensure_config(token):
         print(f"[config] {name}: server {gid} built -> {', '.join(built)}")
     if changed:
         os.makedirs(DATA_DIR, exist_ok=True)
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(allcfg, f, indent=2, ensure_ascii=False)
+        _save_config_atomic(path, allcfg)
 
 
 

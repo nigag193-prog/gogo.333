@@ -22,6 +22,44 @@ from modules import (APP_DIR, DB, RolePanel, TicketClose, TicketPanel, VerifyPan
 from visuals import make_banner, make_emoji, make_icon
 
 CONFIG_FILE = os.path.join(APP_DIR, "guild_config.json")
+CONFIG_BACKUP = CONFIG_FILE + ".bak"          # previous good config, for recovery on startup
+
+
+def _atomic_write_json(path, data):
+    """Write JSON atomically: temp file in the SAME directory + flush +
+    fsync + os.replace. If the process dies mid-write, the old file stays
+    intact — the file is never left truncated/half-written."""
+    tmp = f"{path}.tmp-{os.getpid()}"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def save_config(cfg):
+    """Save the guild config atomically (see _atomic_write_json).
+
+    Before replacing the file, the previous good config is copied to
+    guild_config.json.bak, so run_bot.py can recover it if the live file
+    ever becomes unreadable. If the write itself fails, the old file
+    stays untouched."""
+    try:
+        if os.path.exists(CONFIG_FILE):
+            with open(CONFIG_FILE, encoding="utf-8") as f:
+                old = json.load(f)
+            if isinstance(old, dict) and old:
+                _atomic_write_json(CONFIG_BACKUP, old)
+    except (OSError, ValueError):
+        pass    # no usable old file to back up: just write the new one
+    _atomic_write_json(CONFIG_FILE, cfg)
 BACKUP_DIR = os.path.join(APP_DIR, "backups")
 ASSETS_DIR = os.path.join(APP_DIR, "assets")
 for d in (BACKUP_DIR, ASSETS_DIR):
@@ -94,11 +132,6 @@ def load_config():
             return json.load(f)
     except (OSError, json.JSONDecodeError):
         return {}
-
-
-def save_config(cfg):
-    with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-        json.dump(cfg, f, indent=2, ensure_ascii=False)
 
 
 def parse_color(value):
