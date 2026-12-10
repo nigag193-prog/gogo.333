@@ -49,6 +49,11 @@ def _target(bot, gid):
 
 async def ensure(bot, gid):
     """Make sure the bot sits in the saved voice channel. Returns None if OK, else an error text."""
+    if not str(gid).isdigit():
+        # Defense in depth: a malformed bot.config (e.g. a blueprint-format
+        # file whose keys are section names like 'welcome') must never reach
+        # int(gid) -- silently skip it instead of spamming the console.
+        return None
     if int(gid) in PAUSED:
         return None
     guild, ch = _target(bot, gid)
@@ -90,6 +95,8 @@ async def watchdog(bot):
     await bot.wait_until_ready()
     while not bot.is_closed():
         for gid in list(bot.config.keys()):
+            if not str(gid).isdigit():
+                continue        # not a server id (e.g. blueprint section name): skip silently
             try:
                 await ensure(bot, gid)
             except Exception as e:

@@ -261,10 +261,17 @@ def fetch_guild(token, gid):
 
 
 def config_ok(path):
+    """A guild config is only usable if EVERY top-level key is a server
+    (guild) ID -- a string of digits -- with a per-server dict as its value.
+    A blueprint-format file (keys like 'welcome', 'verification', 'logs',
+    'custom_vc', 'assistant') must FAIL: its sections are not servers, and
+    loading it as bot.config makes every watchdog do int('welcome') and
+    spam the console every 30 s."""
     try:
         with open(path, encoding="utf-8") as f:
             d = json.load(f)
-        return isinstance(d, dict) and bool(d) and all(isinstance(v, dict) for v in d.values())
+        return (isinstance(d, dict) and bool(d)
+                and all(str(k).isdigit() and isinstance(v, dict) for k, v in d.items()))
     except (OSError, ValueError):
         return False
 
@@ -283,8 +290,17 @@ def _config_problem(path):
     if not d:
         return "empty object"
     bad = [k for k, v in d.items() if not isinstance(v, dict)]
-    if bad:
-        return "these top-level entries are not per-server objects: " + ", ".join(map(str, bad[:5]))
+    not_ids = [k for k in d if not str(k).isdigit()]
+    if bad or not_ids:
+        # Report both problems at once: a blueprint-format file has section
+        # keys that are neither server IDs nor (all) per-server objects.
+        parts = []
+        if not_ids:
+            parts.append("top-level keys are not server IDs (this looks like a blueprint, "
+                         "not a guild config): " + ", ".join(map(str, not_ids[:5])))
+        if bad:
+            parts.append("these top-level entries are not per-server objects: " + ", ".join(map(str, bad[:5])))
+        return "; ".join(parts)
     return None
 
 
@@ -299,7 +315,12 @@ def _load_config_file(path):
 
 def _salvage_config(path):
     """Keep the per-server dicts of a file whose shape is wrong, drop the
-    rest. Returns ({...}, [dropped keys]) or (None, []) if it is not JSON.
+    rest. Only keys that look like server IDs (strings of digits) with a
+    dict value are kept: a blueprint-format file (keys 'welcome',
+    'verification', 'logs', ...) salvages to NOTHING, so ensure_config
+    falls through to rebuilding from the blueprint instead of writing the
+    blueprint sections back as if they were servers.
+    Returns ({...}, [dropped keys]) or (None, []) if it is not JSON.
     A truncated file cannot be salvaged this way: its JSON does not parse
     at all, and guessing where a half-written server entry ends would risk
     restoring a silently incomplete config. The .bak (written before every
@@ -311,8 +332,8 @@ def _salvage_config(path):
         return None, []
     if not isinstance(d, dict):
         return None, []
-    good = {k: v for k, v in d.items() if isinstance(v, dict)}
-    dropped = [k for k, v in d.items() if not isinstance(v, dict)]
+    good = {k: v for k, v in d.items() if str(k).isdigit() and isinstance(v, dict)}
+    dropped = [k for k, v in d.items() if not (str(k).isdigit() and isinstance(v, dict))]
     return (good if good else None), dropped
 
 

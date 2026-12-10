@@ -267,6 +267,8 @@ async def watchdog(bot):
     tick = 0
     while not bot.is_closed():
         for gid, cfg in list(bot.config.items()):
+            if not str(gid).isdigit():
+                continue        # not a server id (e.g. blueprint section name): skip silently
             if not isinstance(cfg, dict) or not cfg.get("quran"):
                 continue
             guild = bot.get_guild(int(gid))
@@ -289,6 +291,8 @@ async def daily_loop(bot):
     while not bot.is_closed():
         now = datetime.datetime.now(tz())
         for gid, cfg in list(bot.config.items()):
+            if not str(gid).isdigit():
+                continue        # not a server id (e.g. blueprint section name): skip silently
             c = cfg.get("quran") if isinstance(cfg, dict) else None
             if not c or not c.get("daily") or c.get("last_daily") == now.date().isoformat() or now.hour < hour:
                 continue
