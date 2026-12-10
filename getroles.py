@@ -9,8 +9,13 @@
                 role, remove your reaction to drop it again. Max 20 roles per panel
                 (Discord reaction limit); more roles stay available via /get role.
   /get emoji    Admins. Set the emoji of one role on the reaction panel:
-                /get emoji role:@Team emoji:✅  (unicode emoji, or a custom server emoji
-                like <:name:123456789>). Without a chosen emoji, a default one is used.
+                /get emoji                    (no role) opens a menu with EVERY self-service
+                role, 25 per page — pick one, then type its emoji in a popup.
+                /get emoji role:Team emoji:✅  (unicode emoji, or a custom server emoji
+                like <:name:123456789>). The role option is a searchable text field: typing
+                a name lists every matching role (Discord's own role picker only shows 10
+                roles, and it cannot be searched). Without a chosen emoji, a popup asks
+                for one. Without a chosen emoji, a default one is used on the panel.
 
 Every role is classified:
    ✅ normal         anybody with Manage Roles can offer it
@@ -560,6 +565,148 @@ async def _handle_reaction(bot, payload, adding):
         pass
 
 
+# ---------------------------------------------------------------- /get emoji
+def _sorted_allowed_roles(bot, guild):
+    """The self-service roles, highest role first (the order /get config saves them in)."""
+    return sorted(allowed_roles(bot, guild), key=lambda r: r.position, reverse=True)
+
+
+async def role_autocomplete(interaction: discord.Interaction, current: str):
+    """Search ALL self-service roles by name, up to 25 (Discord's limit for suggestions).
+
+    Discord's own role picker only shows 10 roles and cannot be searched — and
+    discord.py refuses autocomplete on a discord.Role option entirely
+    ("autocomplete is only supported for integer, string, or number option
+    types"), so /get emoji takes the role as a searchable text field instead:
+    typing a name lists every matching role, and the value is the role id.
+    """
+    guild = interaction.guild
+    if guild is None:
+        return []
+    roles = _sorted_allowed_roles(interaction.client, guild)
+    needle = (current or "").strip().lower()
+    if needle:
+        roles = [r for r in roles if needle in r.name.lower()]
+    return [app_commands.Choice(name=r.name[:100], value=str(r.id)) for r in roles[:25]]
+
+
+def _resolve_role_param(bot, guild, value):
+    """Turn the /get emoji role text back into a Role: an id from a suggestion,
+    or a role name typed by hand. Returns None if nothing matches."""
+    value = (value or "").strip()
+    if not value:
+        return None
+    if value.isdigit():
+        role = guild.get_role(int(value))
+        if role is not None:
+            return role
+    lowered = value.lower()
+    for role in guild.roles:
+        if role.name.lower() == lowered:
+            return role
+    return None
+
+
+async def _save_role_emoji(bot, guild, role, emoji_str):
+    """Save one role's emoji, persist the config and refresh the panel. Returns the confirmation text."""
+    cfg = bot.config.setdefault(str(guild.id), {}).setdefault("getrole", {})
+    cfg.setdefault("emojis", {})[str(role.id)] = emoji_str
+    bot.persist()
+    await refresh_panel(bot, guild)
+    panel = bot.config[str(guild.id)]["getrole"].get("message_id")
+    return (f"✅ {emoji_str} is now the emoji for {role.mention}." +
+            (" The panel was updated." if panel else " Use `/get panel` to post the panel."))
+
+
+class EmojiModal(discord.ui.Modal):
+    """Type the emoji for one role (opened from the /get emoji menu, or from /get emoji <role>)."""
+
+    def __init__(self, bot, guild, role, default_emoji=None):
+        super().__init__(title=("Emoji for " + role.name)[:45])
+        self.bot, self.guild, self.role = bot, guild, role
+        self.emoji_input = discord.ui.TextInput(
+            label="Emoji", placeholder="✅ or <:name:123…>",
+            default=default_emoji, required=True, max_length=64,
+            style=discord.TextStyle.short)
+        self.add_item(self.emoji_input)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        if not can_configure(interaction.user):
+            await interaction.response.send_message("You need the **Manage Roles** permission.", ephemeral=True)
+            return
+        emoji_str, error = parse_emoji(self.emoji_input.value, self.guild)
+        if error:
+            await interaction.response.send_message(f"❌ {error}", ephemeral=True)
+            return
+        await interaction.response.send_message(
+            await _save_role_emoji(self.bot, self.guild, self.role, emoji_str), ephemeral=True)
+
+
+class EmojiRoleView(discord.ui.View):
+    """Pick one of ALL self-service roles (25 per page), then a popup asks for the emoji.
+
+    This is the fix for Discord's role picker only showing 10 roles: the bot
+    shows the roles itself, paginated, so all ~30 of them are reachable.
+    """
+
+    def __init__(self, bot, guild, user_id, default_emoji=None, page=0):
+        super().__init__(timeout=300)
+        self.bot, self.guild, self.owner_id = bot, guild, user_id
+        self.default_emoji = default_emoji
+        self.roles = _sorted_allowed_roles(bot, guild)
+        self.pages = max(1, (len(self.roles) + PAGE - 1) // PAGE)
+        self.page = min(max(0, page), self.pages - 1)
+        self.rebuild()
+
+    def text(self):
+        return ("🎭 **Choose a role to set its emoji**\n"
+                f"All {len(self.roles)} self-service roles are here, 25 per page — pick one, then type its emoji.")
+
+    def rebuild(self):
+        self.clear_items()
+        chunk = self.roles[self.page * PAGE:(self.page + 1) * PAGE]
+        if chunk:
+            sel = discord.ui.Select(
+                placeholder=f"Choose a role (page {self.page + 1}/{self.pages} — {len(self.roles)} roles)",
+                min_values=1, max_values=1,
+                options=[discord.SelectOption(label=r.name[:100], value=str(r.id)) for r in chunk])
+            sel.callback = self.on_select
+            self.add_item(sel)
+        for label, cb, disabled in (("◀", self.on_prev, self.page <= 0),
+                                    ("▶", self.on_next, self.page >= self.pages - 1)):
+            b = discord.ui.Button(label=label, style=discord.ButtonStyle.secondary, disabled=disabled)
+            b.callback = cb
+            self.add_item(b)
+
+    async def _guard(self, interaction):
+        if interaction.user.id != self.owner_id:
+            await interaction.response.send_message("Only the admin who opened this menu can use it.", ephemeral=True)
+            return False
+        return True
+
+    async def on_select(self, interaction):
+        if not await self._guard(interaction):
+            return
+        values = (interaction.data or {}).get("values") or []
+        role = self.guild.get_role(int(values[0])) if values and str(values[0]).isdigit() else None
+        if role is None:
+            await interaction.response.send_message("❌ That role is gone. Run `/get emoji` again.", ephemeral=True)
+            return
+        await interaction.response.send_modal(EmojiModal(self.bot, self.guild, role, default_emoji=self.default_emoji))
+
+    async def on_prev(self, interaction):
+        if await self._guard(interaction):
+            self.page = max(0, self.page - 1)
+            self.rebuild()
+            await interaction.response.edit_message(content=self.text(), view=self)
+
+    async def on_next(self, interaction):
+        if await self._guard(interaction):
+            self.page = min(self.pages - 1, self.page + 1)
+            self.rebuild()
+            await interaction.response.edit_message(content=self.text(), view=self)
+
+
 def register(bot):
     try:                                                                  # replace the old, server-specific /get role
         bot.tree.remove_command("get")
@@ -602,30 +749,48 @@ def register(bot):
         await inter.followup.send(await post_panel(bot, inter.guild, inter.channel), ephemeral=True)
 
     @group.command(name="emoji", description="(Admin) Set the emoji of one role on the reaction panel")
-    @app_commands.describe(role="The role this emoji gives", emoji="A normal emoji (✅) or a custom server emoji (<:name:123…>)")
-    async def get_emoji(inter: discord.Interaction, role: discord.Role, emoji: str):
+    @app_commands.describe(role="Type a role name to search it — every self-service role is searchable",
+                           emoji="A normal emoji (✅) or a custom server emoji (<:name:123…>)")
+    @app_commands.autocomplete(role=role_autocomplete)
+    async def get_emoji(inter: discord.Interaction, role: str | None = None, emoji: str | None = None):
+        # NOTE: `role` is a searchable text field, not a discord.Role picker:
+        # Discord's own role picker only shows 10 roles, and discord.py refuses
+        # autocomplete on a Role option. Typing a name lists every matching
+        # self-service role (up to 25 suggestions); the value is the role id.
         if not can_configure(inter.user):
             await inter.response.send_message("You need the **Manage Roles** permission.", ephemeral=True)
             return
-        current = {r.id for r in allowed_roles(bot, inter.guild)}
-        if role.id not in current:
+        if role is not None:
+            resolved = _resolve_role_param(bot, inter.guild, role)
+            if resolved is None:
+                await inter.response.send_message(
+                    "❌ I could not find that role among the self-service roles.\n"
+                    "Pick one from the suggestions while typing, or run `/get emoji` with no role to see them all.",
+                    ephemeral=True)
+                return
+            current = {r.id for r in allowed_roles(bot, inter.guild)}
+            if resolved.id not in current:
+                await inter.response.send_message(
+                    f"❌ {resolved.mention} is not one of the self-service roles yet.\n"
+                    "Select it first with `/get config`, then set its emoji.", ephemeral=True)
+                return
+            if emoji:
+                emoji_str, error = parse_emoji(emoji, inter.guild)
+                if error:
+                    await inter.response.send_message(f"❌ {error}", ephemeral=True)
+                    return
+                await inter.response.send_message(
+                    await _save_role_emoji(bot, inter.guild, resolved, emoji_str), ephemeral=True)
+            else:
+                await inter.response.send_modal(EmojiModal(bot, inter.guild, resolved))
+            return
+        roles = _sorted_allowed_roles(bot, inter.guild)
+        if not roles:
             await inter.response.send_message(
-                f"❌ {role.mention} is not one of the self-service roles yet.\n"
-                "Select it first with `/get config`, then set its emoji.", ephemeral=True)
+                "❌ No self-service roles yet. Select them first with `/get config`.", ephemeral=True)
             return
-        emoji_str, error = parse_emoji(emoji, inter.guild)
-        if error:
-            await inter.response.send_message(f"❌ {error}", ephemeral=True)
-            return
-        cfg = bot.config.setdefault(str(inter.guild.id), {}).setdefault("getrole", {})
-        cfg.setdefault("emojis", {})[str(role.id)] = emoji_str
-        bot.persist()
-        await refresh_panel(bot, inter.guild)
-        panel = bot.config[str(inter.guild.id)]["getrole"].get("message_id")
-        await inter.response.send_message(
-            f"✅ {emoji_str} is now the emoji for {role.mention}." + (
-                " The panel was updated." if panel else
-                " Use `/get panel` to post the panel."), ephemeral=True)
+        view = EmojiRoleView(bot, inter.guild, inter.user.id, default_emoji=emoji)
+        await inter.response.send_message(view.text(), view=view, ephemeral=True)
 
     bot.tree.add_command(group)
     started = {"v": False}

@@ -59,7 +59,7 @@ If `/music` says "YouTube blocked this video (bot check)", YouTube is asking for
 ## Reaction roles panel
 
 1. `/get config` — choose which roles members can claim (max 100).
-2. `/get emoji role:@Team emoji:✅` (optional) — set the emoji of one role. A normal emoji, or a custom emoji from this server (`<:name:123…>`). Without a chosen emoji, a default one is used.
+2. `/get emoji` (optional) — set the emoji of one role. A normal emoji, or a custom emoji from this server (`<:name:123…>`). Run it with no role to open a menu with **all** self-service roles (25 per page) — pick one, then type its emoji in a popup. Or type a role name: the role field is searchable, so typing lists every matching role. (Discord's own role picker only shows 10 roles and cannot be searched, so the bot shows them itself.) `/get emoji role:Team emoji:✅` still works as before, and `/get emoji role:Team` with no emoji opens the popup directly. Without a chosen emoji, a default one is used.
 3. `/get panel` — posts the **REACT TO GET YOUR ROLE** panel: one line per role (`emoji | @role`), the gold HERMANOS COMMUNITY banner (`hermanos_banner.png`), and one reaction per role.
 
 React to get a role, remove your reaction to drop it again. The panel holds at most **20 roles** (Discord reaction limit); any extra roles stay available via the private `/get role` menu. Custom emojis must be from this server.
