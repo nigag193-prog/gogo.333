@@ -8,3 +8,24 @@ __pycache__/
 *.py[cod]
 .venv/
 venv/
+
+# Runtime state written by the bot on the host (never commit: a git pull
+# must not overwrite the live config, and host clean-ups skip ignored files)
+guild_config.json
+guild_config.json.bak
+guild_config.invalid.json
+guild_config.json.tmp-*
+data.db
+knowledge.db
+automation.json
+key_assignments.json
+deals_seen.json
+dm_sent.json
+freegames_seen.json
+live_streamers.json
+owner_strikes.json
+smartmod_strikes.json
+updatefeed_state.json
+welcome_sent.json
+setup_checklist.txt
+backups/
