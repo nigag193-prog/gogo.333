@@ -35,7 +35,9 @@ TOPICS = {
                  ("/richest", E, "Displays the top 10 members by coins."),
                  ("/lfg", E, "Posts a *Looking for group* request to find teammates (the server must have an LFG channel set up)."),
                  ("!rank [@member]", E, "Shows level, XP and leaderboard position of you or the mentioned member."),
-                 ("!top", E, "Shows the XP leaderboard of the server.")]),
+                 ("!top", E, "Shows the XP leaderboard of the server."),
+                 ("/profile [member]", E, "Professional profile card with picture: level, XP progress, rank, coins, invites and voice time."),
+                 ("/levelup-setup #channel", "🛡️ Manage Server", "Where level-up cards (picture + new level) are posted. Run without a channel to turn them off.")]),
     "roles": ("🎭", "Self-service roles",
               "Members choose their own roles from a menu. GOGO only offers roles that are safe: it never hands out administrator-like "
               "roles or roles above its own, and it re-checks every click.",

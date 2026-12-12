@@ -717,6 +717,7 @@ def main():
                            ("automation", "scheduled tasks and temporary roles (tell GOGO)"),
                            ("invites", "/invites, /invite-leaderboard, /invites-setup #channel"),
                            ("serverstats", "/stats-setup counters, /stats-panel #channel dashboard"),
+                           ("profile", "/profile card, /levelup-setup #channel level-up cards"),
                            ("ownertools", "/removeallroles (owner only), /voicelock, /shutup, /unshutup")):
         try:
             __import__(mod_name).register(bot)

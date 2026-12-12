@@ -941,9 +941,17 @@ class ServerBot(discord.Client):
             channel = guild.get_channel(lv.get("channel_id") or 0)
         if channel is not None:
             try:
-                await channel.send(f"{member.mention} reached level {level}!")
-            except discord.HTTPException:
-                pass
+                import io as _io
+                import profile as _profile
+                _png = await _profile.levelup_image(self, guild, member, level, xp)
+                await channel.send(
+                    f"{member.mention} reached level {level}!",
+                    file=discord.File(_io.BytesIO(_png), filename="level-up.png"))
+            except Exception:
+                try:
+                    await channel.send(f"{member.mention} reached level {level}!")
+                except discord.HTTPException:
+                    pass
         for reward in lv.get("roles", []):
             role = guild.get_role(reward["role_id"])
             if role and level >= reward["level"] and role not in member.roles:
