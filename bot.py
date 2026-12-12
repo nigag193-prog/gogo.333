@@ -187,6 +187,7 @@ class ServerBot(discord.Client):
         intents = discord.Intents.default()
         intents.members = True          # enable "Server Members Intent" in the portal
         intents.message_content = True  # enable "Message Content Intent" in the portal
+        intents.invites = True          # invite tracker (not privileged, no portal toggle)
         super().__init__(intents=intents)
         self.log = log
         self.ai_key = ai_key      # Gemini key for the AI assistant

@@ -715,6 +715,8 @@ def main():
                            ("helpcmd", "/help"),
                            ("onboard", "smart setup when the bot joins a server"),
                            ("automation", "scheduled tasks and temporary roles (tell GOGO)"),
+                           ("invites", "/invites, /invite-leaderboard, /invites-setup #channel"),
+                           ("serverstats", "/stats-setup counters, /stats-panel #channel dashboard"),
                            ("ownertools", "/removeallroles (owner only), /voicelock, /shutup, /unshutup")):
         try:
             __import__(mod_name).register(bot)

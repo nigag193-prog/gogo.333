@@ -43,6 +43,16 @@ TOPICS = {
                ("/get config", "🛡️ Manage Roles", "**Scans every role of the server** and lets you choose which ones members may claim "
                 "(browse pages, select, save). Dangerous or too-high roles are hidden automatically."),
                ("/get panel", "🛡️ Manage Roles", "Posts the public roles panel (a menu) in the current channel, using the roles you saved.")]),
+    "growth": ("📈", "Invites & server stats",
+               "GOGO tracks **who invited whom** and shows the server numbers like the big community bots: "
+               "counter channels at the top of the list and a dashboard card with member pictures.",
+               [("/invites [member]", E, "Invite card of a member with their picture: total invites, joined, left, bonus, rank and who invited them."),
+                ("/invite-leaderboard", E, "Top 10 inviters as a professional image card with avatars."),
+                ("/invites-setup #channel", "🛡️ Manage Server", "Where new members are announced with their picture and who invited them. Run without a channel to turn announcements off."),
+                ("/invite-bonus @user amount", "🛡️ Manage Server", "Adds (or removes, with a negative amount) bonus invites for a member."),
+                ("/stats-setup", "🛡️ Manage Server", "Creates the 📊 Server Stats category: 👥 Members, 🤖 Bots, 🚀 Boosts and 🎭 Roles counters that update themselves."),
+                ("/stats-panel #channel", "🛡️ Manage Server", "Posts the server dashboard card (server picture, numbers, newest member and top inviter avatars). It refreshes every 30 minutes."),
+                ("/stats-off", "🛡️ Manage Server", "Removes the stats counters and dashboard, after confirmation.")]),
     "mod": ("🛡️", "Moderation",
             "Manual tools for staff, plus protections that work on their own: anti-spam (invites, links, floods), an insult filter "
             "with escalating warnings (Warn 1 → 2 → 3 → timeout), and optional AI moderation that understands context.",
@@ -106,7 +116,7 @@ TOPICS = {
                 "Owner-level safety tools. They are listed with the description registered in Discord; open the command list to see each option.",
                 []),
 }
-ORDER = ["start", "economy", "roles", "mod", "owner", "voice", "panels", "protect"]
+ORDER = ["start", "economy", "roles", "growth", "mod", "owner", "voice", "panels", "protect"]
 BADGE_OWNER = ("backup", "restore", "antinuke", "serverlock", "serverunlock", "stay", "unstay")
 
 

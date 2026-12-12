@@ -44,6 +44,7 @@ On bot-hosting / panel hosts without systemd, set the start command to `python3 
 - **Moderation/protection** — `modules.py`, `protection.py` (backup/restore, anti-nuke, server lock), `antispam_guard.py` (SpamShield), `smartmod.py` (AI moderation, off by default), `rolesys.py` (insult filter, Warn 1/2/3).
 - **Levels/economy (`extras.py`, `bot.py`)** — XP, coins, `/daily` (24h), `/shop`, LFG, starboard.
 - **Roles (`getroles.py`, `rolecard.py`)** — `/get role/config/panel`, animated role cards.
+- **Invites & stats (`invites.py`, `serverstats.py`)** — invite tracker (who invited whom, `/invites`, `/invite-leaderboard` image card with avatars, join announcements with pictures; needs Manage Server), 📊 Server Stats counter channels (`/stats-setup`) and an auto-updating dashboard card (`/stats-panel`).
 
 ## Reaction roles panel
 

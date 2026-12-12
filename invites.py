@@ -1,0 +1,348 @@
+"""Invite tracker for GOGO: who invited whom, with member pictures.
+
+  /invites [member]        professional card: total invites, joined, left,
+                           bonus, who invited them, rank (avatar included)
+  /invite-leaderboard      top 10 inviters as an image card with avatars
+  /invites-setup #channel  (Manage Server) where join announcements go:
+                           "X joined, invited by Y (now N invites)" with
+                           both members' pictures
+  /invite-bonus @user n    (Manage Server) add/remove bonus invites
+
+How it works: GOGO caches every invite of the server (code -> uses). When a
+member joins, the invite whose use count went up is the one they used, so
+the inviter is known. Joins/leaves are stored in data.db, so the counts
+survive restarts. The bot needs the "Manage Server" permission to read the
+server's invites.
+
+Saved per server in guild_config.json -> "<server id>": {"invites": {"channel_id": 123}}
+"""
+import asyncio
+import io
+import time
+
+import discord
+from discord import app_commands
+from PIL import Image, ImageDraw, ImageFont
+
+GOLD = (255, 200, 60)
+PURPLE = (138, 92, 246)
+BG = (18, 16, 28)
+CARD = (30, 27, 46)
+WHITE = (245, 244, 250)
+GREY = (168, 164, 190)
+
+_FONTS = ["/usr/share/fonts/truetype/dejavu/DejaVuSans{b}.ttf",
+          "/usr/share/fonts/dejavu/DejaVuSans{b}.ttf",
+          "/usr/share/fonts/truetype/noto/NotoSans-{r}.ttf",
+          "/usr/share/fonts/truetype/liberation/LiberationSans-{r}.ttf"]
+
+
+def _font(size, bold=True):
+    for pat in _FONTS:
+        try:
+            return ImageFont.truetype(
+                pat.format(b="-Bold" if bold else "", r="Bold" if bold else "Regular"), size)
+        except OSError:
+            continue
+    return ImageFont.load_default()
+
+
+def _circle(png, size, ring=None):
+    """Avatar bytes -> circle-cropped RGBA image, optional gold ring."""
+    try:
+        img = Image.open(io.BytesIO(png)).convert("RGBA").resize((size, size))
+    except Exception:
+        img = Image.new("RGBA", (size, size), PURPLE + (255,))
+    mask = Image.new("L", (size, size), 0)
+    ImageDraw.Draw(mask).ellipse((0, 0, size, size), fill=255)
+    img.putalpha(mask)
+    if ring:
+        d = ImageDraw.Draw(img)
+        d.ellipse((1, 1, size - 2, size - 2), outline=ring + (255,), width=max(2, size // 28))
+    return img
+
+
+async def _avatar_png(user, size=128):
+    try:
+        return await user.display_avatar.with_size(size).read()
+    except Exception:
+        return None
+
+
+def _cfg(bot, gid):
+    cfg = bot.config.setdefault(str(gid), {})
+    sub = cfg.get("invites")
+    if not isinstance(sub, dict):
+        sub = {}
+        cfg["invites"] = sub
+    return sub
+
+
+def _counts(bot, gid, uid):
+    """(joined, left, bonus) for one inviter."""
+    row = bot.db.conn.execute(
+        "SELECT COUNT(*), COALESCE(SUM(left),0) FROM invite_joins WHERE guild=? AND inviter=?",
+        (gid, uid)).fetchone()
+    joined, left = (row[0] or 0), (row[1] or 0)
+    row = bot.db.conn.execute(
+        "SELECT amount FROM invite_bonus WHERE guild=? AND user=?", (gid, uid)).fetchone()
+    return joined, left, (row[0] if row else 0)
+
+
+def _total(bot, gid, uid):
+    joined, left, bonus = _counts(bot, gid, uid)
+    return joined - left + bonus
+
+
+def _leaderboard(bot, gid, limit=10):
+    """[(user_id, total, joined, left, bonus)] best first, total > 0 only."""
+    rows = bot.db.conn.execute(
+        "SELECT inviter, COUNT(*), COALESCE(SUM(left),0) FROM invite_joins "
+        "WHERE guild=? AND inviter IS NOT NULL GROUP BY inviter", (gid,)).fetchall()
+    data = {}
+    for uid, joined, left in rows:
+        data[uid] = [joined, left, 0]
+    for uid, amount in bot.db.conn.execute(
+            "SELECT user, amount FROM invite_bonus WHERE guild=?", (gid,)).fetchall():
+        data.setdefault(uid, [0, 0, 0])[2] = amount
+    out = [(uid, j - l + b, j, l, b) for uid, (j, l, b) in data.items() if j - l + b > 0]
+    out.sort(key=lambda r: (-r[1], -r[2]))
+    return out[:limit]
+
+
+def _invited_by(bot, gid, uid):
+    row = bot.db.conn.execute(
+        "SELECT inviter FROM invite_joins WHERE guild=? AND user=? ORDER BY ts DESC LIMIT 1",
+        (gid, uid)).fetchone()
+    return row[0] if row else None
+
+
+async def _leaderboard_image(bot, guild, rows):
+    """Professional top-inviters card with member avatars (PNG bytes)."""
+    W, row_h, top = 1000, 92, 150
+    H = top + row_h * max(1, len(rows)) + 56
+    img = Image.new("RGB", (W, H), BG)
+    d = ImageDraw.Draw(img)
+    d.rectangle((0, 0, W, 8), fill=GOLD)
+    d.text((48, 40), "TOP INVITERS", font=_font(46), fill=WHITE)
+    d.text((50, 98), f"{guild.name}  •  who brings the most members", font=_font(24, False), fill=GREY)
+    medals = ["#1", "#2", "#3"]
+    if not rows:
+        d.text((48, top + 10), "No invites tracked yet — share your invite link!",
+               font=_font(28, False), fill=GREY)
+    for i, (uid, total, joined, left, bonus) in enumerate(rows):
+        y = top + i * row_h
+        member = guild.get_member(uid)
+        name = member.display_name if member else f"User {uid}"
+        d.rounded_rectangle((36, y, W - 36, y + row_h - 14), radius=18,
+                            fill=CARD, outline=GOLD if i == 0 else (52, 48, 74), width=2)
+        rank = medals[i] if i < 3 else f"#{i + 1}"
+        d.text((60, y + 18), rank, font=_font(36), fill=GOLD if i < 3 else GREY)
+        png = await _avatar_png(member) if member else None
+        img.paste(_circle(png, 60, ring=GOLD if i == 0 else None), (150, y + 9),
+                  _circle(png, 60))
+        d.text((232, y + 12), name[:26], font=_font(32), fill=WHITE)
+        d.text((232, y + 48), f"{joined} joined  •  {left} left" + (f"  •  +{bonus} bonus" if bonus else ""),
+               font=_font(21, False), fill=GREY)
+        label = f"{total} invite" + ("s" if total != 1 else "")
+        tw = d.textlength(label, font=_font(34))
+        d.text((W - 64 - tw, y + 20), label, font=_font(34), fill=GOLD)
+    d.text((48, H - 44), "HERMANOS COMMUNITY  •  GOGO.333", font=_font(19, False), fill=GREY)
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    return buf.getvalue()
+
+
+def register(bot):
+    bot.db.conn.execute(
+        "CREATE TABLE IF NOT EXISTS invite_joins(guild INTEGER, user INTEGER, "
+        "inviter INTEGER, code TEXT, ts REAL, left INTEGER DEFAULT 0)")
+    bot.db.conn.execute(
+        "CREATE TABLE IF NOT EXISTS invite_bonus(guild INTEGER, user INTEGER, "
+        "amount INTEGER DEFAULT 0, PRIMARY KEY(guild, user))")
+    bot.db.conn.commit()
+
+    cache = {}          # guild_id -> {code: (uses, inviter_id)}
+
+    async def refresh(guild):
+        try:
+            invites = await guild.invites()
+        except (discord.Forbidden, discord.HTTPException):
+            return None
+        cache[guild.id] = {inv.code: (inv.uses or 0, inv.inviter.id if inv.inviter else None)
+                           for inv in invites}
+        return cache[guild.id]
+
+    original_on_ready = bot.on_ready
+    started = {"v": False}
+
+    async def on_ready():
+        try:
+            await original_on_ready()
+        except Exception as e:
+            bot.log(f"[invites] an earlier start-up step failed ({type(e).__name__}: {e}); continuing")
+        if started["v"]:
+            return
+        started["v"] = True
+        for guild in bot.guilds:
+            if await refresh(guild) is None:
+                bot.log(f"[invites] cannot read invites in {guild.name}: "
+                        "give GOGO the Manage Server permission")
+
+    async def on_invite_create(invite):
+        if invite.guild is not None:
+            cache.setdefault(invite.guild.id, {})[invite.code] = (
+                invite.uses or 0, invite.inviter.id if invite.inviter else None)
+
+    async def on_invite_delete(invite):
+        if invite.guild is not None:
+            cache.get(invite.guild.id, {}).pop(invite.code, None)
+
+    original_on_join = bot.on_member_join
+
+    async def on_member_join(member):
+        try:
+            await _track_join(member)
+        except Exception as e:
+            bot.log(f"[invites] join tracking failed ({type(e).__name__}: {e})")
+        await original_on_join(member)
+
+    async def _track_join(member):
+        guild = member.guild
+        before = cache.get(guild.id)
+        after = await refresh(guild)
+        inviter_id, code = None, None
+        if before is not None and after is not None:
+            for c, (uses, inv) in after.items():
+                if uses > before.get(c, (0, None))[0]:
+                    inviter_id, code = inv, c
+                    break
+        bot.db.conn.execute(
+            "INSERT INTO invite_joins(guild, user, inviter, code, ts, left) VALUES(?,?,?,?,?,0)",
+            (guild.id, member.id, inviter_id, code, time.time()))
+        bot.db.conn.commit()
+        chan_id = _cfg(bot, guild.id).get("channel_id")
+        chan = guild.get_channel(chan_id) if chan_id else None
+        if chan is None or member.bot:
+            return
+        inviter = guild.get_member(inviter_id) if inviter_id else None
+        embed = discord.Embed(
+            title="👋 New member joined",
+            description=f"{member.mention} just joined **{guild.name}**!",
+            color=discord.Color.from_rgb(*GOLD))
+        embed.set_thumbnail(url=member.display_avatar.url)
+        if inviter is not None:
+            embed.add_field(name="Invited by",
+                            value=f"{inviter.mention}\n**{_total(bot, guild.id, inviter.id)}** invites in total",
+                            inline=True)
+            embed.set_author(name=inviter.display_name, icon_url=inviter.display_avatar.url)
+        else:
+            embed.add_field(name="Invited by", value="Unknown (vanity link or invite not tracked)",
+                            inline=True)
+        embed.add_field(name="Members now", value=f"**{guild.member_count}**", inline=True)
+        embed.set_footer(text="HERMANOS COMMUNITY • GOGO.333")
+        try:
+            await chan.send(embed=embed)
+        except discord.HTTPException:
+            pass
+
+    original_on_remove = bot.on_member_remove
+
+    async def on_member_remove(member):
+        try:
+            bot.db.conn.execute(
+                "UPDATE invite_joins SET left=1 WHERE guild=? AND user=? AND left=0",
+                (member.guild.id, member.id))
+            bot.db.conn.commit()
+        except Exception:
+            pass
+        await original_on_remove(member)
+
+    bot.on_ready = on_ready
+    bot.on_invite_create = on_invite_create
+    bot.on_invite_delete = on_invite_delete
+    bot.on_member_join = on_member_join
+    bot.on_member_remove = on_member_remove
+
+    # -------------------------------------------------------------- commands
+    @bot.tree.command(name="invites", description="Show invite stats of a member (with picture)")
+    @app_commands.describe(member="Whose invites to show (default: you)")
+    @app_commands.guild_only()
+    async def invites_cmd(interaction: discord.Interaction, member: discord.Member = None):
+        target = member or interaction.user
+        joined, left, bonus = _counts(bot, interaction.guild.id, target.id)
+        total = joined - left + bonus
+        board = _leaderboard(bot, interaction.guild.id, limit=1000)
+        rank = next((i + 1 for i, r in enumerate(board) if r[0] == target.id), None)
+        embed = discord.Embed(title=f"📨 Invites of {target.display_name}",
+                              color=discord.Color.from_rgb(*GOLD))
+        embed.set_author(name=target.display_name, icon_url=target.display_avatar.url)
+        embed.set_thumbnail(url=target.display_avatar.url)
+        embed.add_field(name="🏆 Total invites", value=f"**{total}**", inline=True)
+        embed.add_field(name="✅ Joined", value=f"**{joined}**", inline=True)
+        embed.add_field(name="🚪 Left", value=f"**{left}**", inline=True)
+        if bonus:
+            embed.add_field(name="🎁 Bonus", value=f"**{bonus:+d}**", inline=True)
+        if rank:
+            embed.add_field(name="📊 Rank", value=f"**#{rank}** of {len(board)}", inline=True)
+        inviter_id = _invited_by(bot, interaction.guild.id, target.id)
+        inviter = interaction.guild.get_member(inviter_id) if inviter_id else None
+        if inviter is not None:
+            embed.add_field(name="👋 Invited by", value=inviter.mention, inline=True)
+        embed.set_footer(text="HERMANOS COMMUNITY • GOGO.333")
+        await interaction.response.send_message(embed=embed)
+
+    @bot.tree.command(name="invite-leaderboard",
+                      description="Top 10 inviters of the server (image card with avatars)")
+    @app_commands.guild_only()
+    async def leaderboard_cmd(interaction: discord.Interaction):
+        await interaction.response.defer()
+        rows = _leaderboard(bot, interaction.guild.id, limit=10)
+        png = await _leaderboard_image(bot, interaction.guild, rows)
+        await interaction.followup.send(
+            file=discord.File(io.BytesIO(png), filename="top-inviters.png"))
+
+    @bot.tree.command(name="invites-setup",
+                      description="Admin: channel where new-member invite announcements are posted")
+    @app_commands.describe(channel="Announcement channel (leave empty to turn announcements off)")
+    @app_commands.default_permissions(manage_guild=True)
+    @app_commands.guild_only()
+    async def setup_cmd(interaction: discord.Interaction, channel: discord.TextChannel = None):
+        if not interaction.user.guild_permissions.manage_guild:
+            await interaction.response.send_message("You need Manage Server.", ephemeral=True)
+            return
+        cfg = _cfg(bot, interaction.guild.id)
+        if channel is None:
+            cfg.pop("channel_id", None)
+            bot.persist()
+            await interaction.response.send_message(
+                "✅ Invite announcements are OFF. Tracking keeps working for /invites.",
+                ephemeral=True)
+            return
+        cfg["channel_id"] = channel.id
+        bot.persist()
+        ok = await refresh(interaction.guild)
+        note = "" if ok is not None else (
+            "\n⚠️ I cannot read this server's invites yet: give GOGO the **Manage Server** "
+            "permission, then restart me.")
+        await interaction.response.send_message(
+            f"✅ New members will be announced in {channel.mention} with their picture "
+            f"and who invited them.{note}", ephemeral=True)
+
+    @bot.tree.command(name="invite-bonus",
+                      description="Admin: add or remove bonus invites for a member")
+    @app_commands.describe(member="The member", amount="Bonus to add (negative to remove)")
+    @app_commands.default_permissions(manage_guild=True)
+    @app_commands.guild_only()
+    async def bonus_cmd(interaction: discord.Interaction, member: discord.Member, amount: int):
+        if not interaction.user.guild_permissions.manage_guild:
+            await interaction.response.send_message("You need Manage Server.", ephemeral=True)
+            return
+        bot.db.conn.execute(
+            "INSERT INTO invite_bonus(guild, user, amount) VALUES(?,?,?) "
+            "ON CONFLICT(guild, user) DO UPDATE SET amount=amount+excluded.amount",
+            (interaction.guild.id, member.id, amount))
+        bot.db.conn.commit()
+        await interaction.response.send_message(
+            f"✅ {member.mention} now has **{_total(bot, interaction.guild.id, member.id)}** "
+            f"invites in total ({amount:+d} bonus).", ephemeral=True)
