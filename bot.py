@@ -309,7 +309,7 @@ class ServerBot(discord.Client):
 
     async def _audit(self, guild, action, target_id, seconds=20):
         try:
-            async for e in guild.audit_logs(limit=6, action=action):
+            async for e in guild.audit_logs(limit=20, action=action):
                 if (e.target is not None and e.target.id == target_id
                         and (discord.utils.utcnow() - e.created_at).total_seconds() < seconds):
                     return e
@@ -496,6 +496,18 @@ class ServerBot(discord.Client):
         protected = [r for r in removed if self._is_protected_xp_role(r)]
         if not protected:
             return removed
+        # Removals the bot marked itself (ladder sync / sweep) are allowed
+        # without waiting for the audit log: during a sweep many member
+        # updates land at once and the audit entry is easy to miss, which
+        # used to make the guard restore the roles the sweep just removed.
+        marked = getattr(self, "_xp_role_removals", {})
+        now = time.time()
+        mine = [r for r in protected
+                if marked.pop((guild.id, after.id, r.id), 0) > now]
+        if mine:
+            protected = [r for r in protected if r not in mine]
+            if not protected:
+                return removed
         await asyncio.sleep(1.5)  # let the audit log catch up
         entry = await self._audit(guild, discord.AuditLogAction.member_update, after.id)
         executor = entry.user if entry else None
@@ -881,6 +893,11 @@ class ServerBot(discord.Client):
             if role is not None and role not in member.roles:
                 await member.add_roles(role, reason="GOGO level reward")
             if others:
+                marked = getattr(self, "_xp_role_removals", None)
+                if marked is None:
+                    marked = self._xp_role_removals = {}
+                for r in others:
+                    marked[(guild.id, member.id, r.id)] = time.time() + 60
                 await member.remove_roles(*others, reason="GOGO level reward: only the current level role stays")
         except discord.HTTPException as e:
             self.log(f"[levels] could not sync level role for {member} in {guild.name}: {e} "
@@ -890,6 +907,10 @@ class ServerBot(discord.Client):
     async def _sweep_ladder_roles(self, guild):
         """Fix members holding several ⭐ Level roles (or a role above their
         XP level after the curve change): keep only the current one."""
+        try:
+            await guild.chunk()
+        except discord.HTTPException:
+            pass
         fixed = 0
         for member in guild.members:
             if member.bot:
@@ -904,6 +925,7 @@ class ServerBot(discord.Client):
                 continue
             await self._sync_ladder_role(guild, member, want)
             fixed += 1
+            await asyncio.sleep(0.3)    # stay clear of role-edit rate limits
         if fixed:
             self.log(f"[levels] ladder sweep in {guild.name}: fixed {fixed} member(s) "
                      "to keep only their current level role.")
