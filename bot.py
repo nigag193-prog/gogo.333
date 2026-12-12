@@ -568,6 +568,39 @@ class ServerBot(discord.Client):
                  ("Before", before.nick or "-"), ("After", after.nick or "-")],
                 member=after)
 
+    async def _voice_actor(self, guild, action, member, channel_id=None):
+        """Who moved/disconnected this member, from the audit log, or None
+        if they did it themselves. member_move / member_disconnect audit
+        entries have no target: they only carry the moderator, the
+        destination channel (move) and an aggregated count, so an entry is
+        only trusted when it is fresh and its count just went up."""
+        await asyncio.sleep(1.5)        # let the audit log catch up
+        seen = getattr(self, "_voice_audit_seen", None)
+        if seen is None:
+            seen = self._voice_audit_seen = {}
+        try:
+            async for e in guild.audit_logs(limit=5, action=action):
+                if e.user is None or e.user.id == member.id:
+                    continue
+                if (discord.utils.utcnow() - e.created_at).total_seconds() > 20:
+                    continue
+                extra = e.extra
+                if channel_id is not None:
+                    chan = getattr(extra, "channel", None)
+                    if chan is None or chan.id != channel_id:
+                        continue
+                count = getattr(extra, "count", 1) or 1
+                if seen.get(e.id, 0) >= count:
+                    continue            # old aggregated entry, not this move
+                seen[e.id] = count
+                if len(seen) > 200:
+                    seen.clear()
+                    seen[e.id] = count
+                return e.user
+        except (discord.Forbidden, discord.HTTPException):
+            pass
+        return None
+
     async def on_voice_state_update(self, member, before, after):
         if before.channel != after.channel:
             await assistant.on_voice(self, member, before, after)
@@ -582,18 +615,41 @@ class ServerBot(discord.Client):
                                  [self._member_field(member),
                                   ("Channel", after.channel.mention)], member=member)
         elif after.channel is None:
-            await self.event_log(guild, "voice", "🔇 Left voice",
-                                 f"{member.mention} left voice.", 0xE67E22,
-                                 [self._member_field(member),
-                                  ("Channel", before.channel.mention)], member=member)
+            actor = await self._voice_actor(
+                guild, discord.AuditLogAction.member_disconnect, member)
+            if actor is not None:
+                await self.event_log(
+                    guild, "voice", "🔇 Disconnected from voice",
+                    f"{member.mention} was disconnected from {before.channel.mention} "
+                    f"by {actor.mention}.", 0xE74C3C,
+                    [self._member_field(member),
+                     ("Channel", before.channel.mention),
+                     ("Disconnected by", actor.mention)], member=member)
+            else:
+                await self.event_log(guild, "voice", "🔇 Left voice",
+                                     f"{member.mention} left voice.", 0xE67E22,
+                                     [self._member_field(member),
+                                      ("Channel", before.channel.mention)], member=member)
         else:
-            await self.event_log(
-                guild, "voice", "🔀 Moved voice",
-                f"{member.mention} moved from {before.channel.mention} "
-                f"to {after.channel.mention}.", 0x3498DB,
-                [self._member_field(member),
-                 ("From", before.channel.mention), ("To", after.channel.mention)],
-                member=member)
+            actor = await self._voice_actor(
+                guild, discord.AuditLogAction.member_move, member,
+                channel_id=after.channel.id)
+            if actor is not None:
+                await self.event_log(
+                    guild, "voice", "🔀 Moved voice",
+                    f"{member.mention} was moved from {before.channel.mention} "
+                    f"to {after.channel.mention} by {actor.mention}.", 0x3498DB,
+                    [self._member_field(member),
+                     ("From", before.channel.mention), ("To", after.channel.mention),
+                     ("Moved by", actor.mention)], member=member)
+            else:
+                await self.event_log(
+                    guild, "voice", "🔀 Moved voice",
+                    f"{member.mention} moved from {before.channel.mention} "
+                    f"to {after.channel.mention}.", 0x3498DB,
+                    [self._member_field(member),
+                     ("From", before.channel.mention), ("To", after.channel.mention)],
+                    member=member)
 
     def _log_channel_ids(self, guild):
         lg = self.gcfg(guild).get("logs") or {}
