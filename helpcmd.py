@@ -55,6 +55,9 @@ TOPICS = {
              ("!clear 1-100", S, "Deletes the last N messages of the channel. Needs *Manage Messages*."),
              ("/lockdown", "🛡️ Admin", "Locks every public text channel so nobody can write: an emergency brake during a raid."),
              ("/unlock", "🛡️ Admin", "Reverses the lockdown and reopens the channels."),
+             ("/shutup @user", "🛡️ Manage Messages", "Every message that user sends is deleted at once, with a Darija "
+              "reminder to learn how to talk first. Owner / Founder can never be shut up."),
+             ("/unshutup @user", "🛡️ Manage Messages", "Lifts /shutup: the user can write normally again."),
              ("/smartmod off|log|act", "🛡️ Manage Server", "AI moderation per server. **log** only reports what it would do (recommended first); "
               "**act** deletes the message, warns or mutes. It never bans by itself and never touches staff."),
              ("/appeal reason", E, "A member who thinks an AI moderation action was a mistake explains why; the staff can approve it in one click.")]),
@@ -69,7 +72,11 @@ TOPICS = {
                ("“say … in voice”", O, "Joins a voice channel and announces your sentence with text-to-speech, then leaves or stays."),
                ("“write the rules in #rules and pin”", O, "GOGO writes the text, posts it and pins it. It can also create, edit, lock or delete channels and roles."),
                ("“remember that …”", O, "Long-term memory: GOGO keeps the fact and uses it in later answers. Say *forget …* to remove it."),
-               ("“add #info to your knowledge”", O, "Knowledge base: GOGO reads the channel and uses it to answer members' questions.")]),
+               ("“add #info to your knowledge”", O, "Knowledge base: GOGO reads the channel and uses it to answer members' questions."),
+               ("/removeallroles", O, "Owner only: removes **every role from every member**. Members with an Owner / "
+                "Founder role (and bots) keep theirs. Anyone else gets “ma3andkch permission”."),
+               ("/voicelock on|off", O, "While ON, nobody except Owner / Founder may stay in voice: everyone is "
+                "disconnected at once and anyone who joins is kicked out immediately. Owner channels are exempt.")]),
     "voice": ("🔊", "Voice",
               "Voice features for communities that live in voice channels.",
               [("➕ Create Room (channel)", E, "Join the *Create Room* voice channel and GOGO makes you a private room named after you; it disappears when empty."),

@@ -1,0 +1,280 @@
+"""Owner tools: /removeallroles, /voicelock, /shutup, /unshutup.
+
+  /removeallroles   OWNER ONLY (server owner or a member with an Owner role). Removes EVERY role from
+                    EVERY member, except members who hold an Owner / Founder role (and bots): they keep
+                    their roles. Anyone else who tries gets "ma3andkch permission". A confirm button
+                    guards against an accidental run. Roles above GOGO's own role and bot-managed
+                    (integration) roles cannot be removed by Discord and are skipped.
+  /voicelock on|off Owner / Founder only. While ON, nobody except Owner / Founder role holders may stay
+                    in a voice channel: everyone already in voice is disconnected at once, and anyone who
+                    joins (or moves into) a voice channel is disconnected immediately, every time.
+                    Channels whose name contains "owner" are exempt. Bots are never touched, so Quran
+                    radio / music / /stay keep working.
+  /shutup @user     Staff (Manage Messages) or Owner / Founder. Every message that user sends is deleted
+                    at once and GOGO answers "sir hta traba w t3raf thdar 3ad twali tktb" (the answer
+                    deletes itself after a few seconds so the channel stays clean). Owner / Founder and
+                    bots can never be shut up.
+  /unshutup @user   Lifts /shutup; the user can write normally again.
+
+State is saved per server in guild_config.json -> "<server id>": {"ownertools": {"voicelock": true/false,
+"shutup": [user ids]}}, so the voice lock and the shutup list survive restarts. On startup, if the voice
+lock is still ON, voice channels are swept once.
+"""
+import asyncio
+import re
+
+import discord
+from discord import app_commands
+
+OWNER_RE = re.compile(r"(owner|اونر|أونر)", re.I)                       # who may run /removeallroles
+PROTECTED_RE = re.compile(r"(owner|founder|fonder|مؤسس|اونر|أونر)", re.I)  # never touched (same as protection.py)
+OWNER_CHANNEL_RE = re.compile(r"owner", re.I)                            # voice channels exempt from /voicelock
+SHUTUP_PHRASE = "sir hta traba w t3raf thdar 3ad twali tktb"
+DENIED = "❌ Ma3andkch permission. Had l-commande ghir l-owner li y9dar y-dirha."
+
+
+def _cfg(bot, guild):
+    return bot.config.setdefault(str(guild.id), {}).setdefault("ownertools", {})
+
+
+def _has_role(member, pattern):
+    return bool(member and any(pattern.search(r.name) for r in member.roles if not r.is_default()))
+
+
+def _protected(guild, member):
+    """Guild owner or Owner / Founder role holder: never kicked from voice, never stripped, never shut up."""
+    return bool(member) and (member.id == guild.owner_id or _has_role(member, PROTECTED_RE))
+
+
+def _is_owner(guild, user):
+    """Server owner or Owner role holder (Founder alone is not enough for /removeallroles)."""
+    if user is None:
+        return False
+    if user.id == guild.owner_id:
+        return True
+    return _has_role(guild.get_member(user.id), OWNER_RE)
+
+
+def _can_moderate(interaction):
+    user = interaction.user
+    return _protected(interaction.guild, user) or bool(
+        getattr(user, "guild_permissions", None) and user.guild_permissions.manage_messages)
+
+
+async def _sweep_voice(bot, guild):
+    """Disconnect everyone the voice lock applies to. Returns how many were kicked."""
+    kicked = 0
+    channels = list(guild.voice_channels) + list(getattr(guild, "stage_channels", []) or [])
+    for channel in channels:
+        if OWNER_CHANNEL_RE.search(channel.name):
+            continue
+        for member in list(channel.members):
+            if member.bot or _protected(guild, member):
+                continue
+            try:
+                await member.move_to(None, reason="GOGO voice lock")
+                kicked += 1
+            except (discord.Forbidden, discord.HTTPException):
+                pass
+    return kicked
+
+
+class _ConfirmRemoveAll(discord.ui.View):
+    def __init__(self, bot, invoker_id):
+        super().__init__(timeout=60)
+        self.bot = bot
+        self.invoker_id = invoker_id
+
+    async def interaction_check(self, interaction):
+        if interaction.user.id != self.invoker_id:
+            await interaction.response.send_message(DENIED, ephemeral=True)
+            return False
+        return True
+
+    @discord.ui.button(label="✅ Ah, hayid kolchi", style=discord.ButtonStyle.danger)
+    async def confirm(self, interaction, button):
+        self.stop()
+        await interaction.response.edit_message(
+            content="⏳ Kay-t7aydo roles men kolchi... tsennna chwiya, hadchi kay-akhod l-wa9t 3la hsab 3adad members.",
+            view=None)
+        asyncio.create_task(self._run(interaction))
+
+    @discord.ui.button(label="❌ La, cancel", style=discord.ButtonStyle.secondary)
+    async def cancel(self, interaction, button):
+        self.stop()
+        await interaction.response.edit_message(content="✅ T-cancelat. Ma t7ayed walou.", view=None)
+
+    async def _run(self, interaction):
+        guild = interaction.guild
+        me = guild.me
+        changed = removed = skipped = failed = 0
+        for member in list(guild.members):
+            if member.bot or _protected(guild, member):
+                skipped += 1
+                continue
+            roles = [r for r in member.roles
+                     if not r.is_default() and not r.managed and me and r < me.top_role]
+            if not roles:
+                continue
+            try:
+                await member.remove_roles(*roles, reason=f"GOGO /removeallroles by {interaction.user}")
+                changed += 1
+                removed += len(roles)
+            except (discord.Forbidden, discord.HTTPException):
+                failed += 1
+            await asyncio.sleep(0.05)                       # stay friendly with Discord rate limits
+        text = (f"✅ **Salina.** T7aydo **{removed} roles** men **{changed} members**.\n"
+                f"⏭️ {skipped} t-skipaw (Owner / Founder / bots, roles dyalhom b9aw).")
+        if failed:
+            text += (f"\n⚠️ {failed} members ma t9derch (roles fo9 role dyal GOGO wla permission na9sa). "
+                     "Drag role dyal GOGO l-fo9 f Server Settings → Roles w 3awd.")
+        try:
+            await interaction.edit_original_response(content=text)
+        except discord.HTTPException:
+            pass
+        try:
+            await self.bot.event_log(guild, "members", "🧹 Remove all roles",
+                                     f"{interaction.user.mention} hayid {removed} roles men {changed} members "
+                                     f"(Owner/Founder ma t9assouch).")
+        except Exception:
+            pass
+
+
+def register(bot):
+    tree = bot.tree
+
+    @tree.command(name="removeallroles",
+                  description="Owner only: remove every role from everyone (Owner/Founder keep theirs)")
+    @app_commands.guild_only()
+    async def removeallroles(interaction: discord.Interaction):
+        if not _is_owner(interaction.guild, interaction.user):
+            await interaction.response.send_message(DENIED, ephemeral=True)
+            return
+        await interaction.response.send_message(
+            "⚠️ **Remove all roles?** Ghadi n-7ayed **ga3 roles** men **ga3 members**.\n"
+            "Ghir li 3andhom role **Owner** wla **Founder** (w bots) ghadi y-b9aw b roles dyalhom.\n"
+            "Hadchi **ma kay-t-rje3ch** b commande. Met2akked?",
+            view=_ConfirmRemoveAll(bot, interaction.user.id), ephemeral=True)
+
+    @tree.command(name="voicelock",
+                  description="Owner/Founder: nobody except Owner/Founder may stay in voice while ON")
+    @app_commands.describe(state="on = kick everyone out of voice and keep them out, off = back to normal")
+    @app_commands.choices(state=[app_commands.Choice(name="on", value="on"),
+                                 app_commands.Choice(name="off", value="off")])
+    @app_commands.guild_only()
+    async def voicelock(interaction: discord.Interaction, state: app_commands.Choice[str]):
+        if not _protected(interaction.guild, interaction.user):
+            await interaction.response.send_message(DENIED, ephemeral=True)
+            return
+        cfg = _cfg(bot, interaction.guild)
+        cfg["voicelock"] = state.value == "on"
+        bot.persist()
+        if state.value == "on":
+            await interaction.response.defer(ephemeral=True)
+            kicked = await _sweep_voice(bot, interaction.guild)
+            await interaction.followup.send(
+                f"🔒 **Voice lock ON.** T-kharjo **{kicked}** men voice daba. "
+                "Ay wahed ghadi y-dkhol l ay voice channel ghadi y-t-kharrej f l-7al, "
+                "ghir Owner / Founder w channels dyal owner. Bach t-tfih: `/voicelock off`.",
+                ephemeral=True)
+        else:
+            await interaction.response.send_message(
+                "🔓 **Voice lock OFF.** Kolchi y9dar y-dkhol l voice 3adi daba.", ephemeral=True)
+
+    @tree.command(name="shutup", description="Staff: delete every message of a user until /unshutup")
+    @app_commands.describe(user="The user whose messages get deleted")
+    @app_commands.default_permissions(manage_messages=True)
+    @app_commands.guild_only()
+    async def shutup(interaction: discord.Interaction, user: discord.Member):
+        if not _can_moderate(interaction):
+            await interaction.response.send_message(DENIED, ephemeral=True)
+            return
+        if user.bot or _protected(interaction.guild, user):
+            await interaction.response.send_message(
+                "❌ Ma t9darch t-dir shutup l Owner / Founder wla bot.", ephemeral=True)
+            return
+        cfg = _cfg(bot, interaction.guild)
+        ids = cfg.setdefault("shutup", [])
+        if user.id not in ids:
+            ids.append(user.id)
+            bot.persist()
+        await interaction.response.send_message(
+            f"🤫 {user.mention} daba ay message ghadi y-sifto ghadi y-tmse7. Bach t-7ayedha: `/unshutup`.",
+            ephemeral=True)
+
+    @tree.command(name="unshutup", description="Staff: let a /shutup user write again")
+    @app_commands.describe(user="The user who may write again")
+    @app_commands.default_permissions(manage_messages=True)
+    @app_commands.guild_only()
+    async def unshutup(interaction: discord.Interaction, user: discord.Member):
+        if not _can_moderate(interaction):
+            await interaction.response.send_message(DENIED, ephemeral=True)
+            return
+        cfg = _cfg(bot, interaction.guild)
+        ids = cfg.setdefault("shutup", [])
+        if user.id in ids:
+            ids.remove(user.id)
+            bot.persist()
+            await interaction.response.send_message(
+                f"✅ {user.mention} y9dar y-kteb 3adi daba.", ephemeral=True)
+        else:
+            await interaction.response.send_message(
+                f"ℹ️ {user.mention} ma kanch f shutup.", ephemeral=True)
+
+    # ---- voice lock enforcement: instant kick on join / move ----------------
+    _orig_voice = bot.on_voice_state_update
+
+    async def _on_voice_state_update(member, before, after):
+        try:
+            guild = member.guild
+            if (after.channel is not None and not member.bot
+                    and not OWNER_CHANNEL_RE.search(after.channel.name)
+                    and not _protected(guild, member)
+                    and (bot.config.get(str(guild.id)) or {}).get("ownertools", {}).get("voicelock")):
+                asyncio.create_task(_kick(member))
+        except Exception:
+            pass
+        await _orig_voice(member, before, after)
+
+    async def _kick(member):
+        try:
+            await member.move_to(None, reason="GOGO voice lock")
+        except (discord.Forbidden, discord.HTTPException):
+            pass
+
+    bot.on_voice_state_update = _on_voice_state_update
+
+    # ---- shutup enforcement: delete + phrase, nothing else runs ------------
+    _orig_message = bot.on_message
+
+    async def _on_message(message):
+        try:
+            if (message.guild and not message.author.bot
+                    and message.author.id in
+                    (bot.config.get(str(message.guild.id)) or {}).get("ownertools", {}).get("shutup", [])
+                    and not _protected(message.guild, message.author)):
+                try:
+                    await message.delete()
+                except (discord.Forbidden, discord.HTTPException, discord.NotFound):
+                    pass
+                try:
+                    await message.channel.send(f"{message.author.mention} {SHUTUP_PHRASE}", delete_after=5)
+                except (discord.Forbidden, discord.HTTPException):
+                    pass
+                return                                   # no XP, no commands, no AI for this user
+        except Exception:
+            pass
+        await _orig_message(message)
+
+    bot.on_message = _on_message
+
+    # ---- after a restart, a still-ON voice lock sweeps voice once ----------
+    _orig_ready = bot.on_ready
+
+    async def _on_ready():
+        await _orig_ready()
+        for guild in bot.guilds:
+            if (bot.config.get(str(guild.id)) or {}).get("ownertools", {}).get("voicelock"):
+                asyncio.create_task(_sweep_voice(bot, guild))
+
+    bot.on_ready = _on_ready
