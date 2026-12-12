@@ -33,7 +33,6 @@ PATTERNS = {
     "deals": r"\bdeals?\b|\bdiscounts?\b|\bpromos?\b|soldes|bons\s*plans|\boffers?\b|تخفيض|عروض",
     "live": r"\blive\b|stream|twitch|kick\b|مباشر|بث",
     "createroom": r"create|join\s*to\s*create|créer|creer|temp|crear|\+|إنشاء",
-    "quran": r"quran|qur ?an|koran|coran|قرآن|قران|قرأن",
 }
 OK_VOICE = "createroom"
 
@@ -49,28 +48,15 @@ def scan(guild):
     found = {}
     for kind, pat in PATTERNS.items():
         pool = guild.voice_channels if kind == OK_VOICE else guild.text_channels
-        if kind == "quran":
-            pool = list(guild.text_channels) + list(guild.voice_channels)
         found[kind] = [c for c in pool if re.search(pat, norm(c.name))]
     return found
 
 
-def quran_possible():
-    """The radio needs the quran.py module and PyNaCl (voice) on the host."""
-    try:
-        import quran  # noqa: F401
-        import nacl  # noqa: F401
-        return True
-    except ImportError:
-        return False
-
-
-def decide(found, fresh, football_ok, quran_ok=False):
+def decide(found, fresh, football_ok):
     """What to create. A feature that already exists is never created again."""
     c = {k: not found[k] for k in ("welcome", "verify", "weather", "prayer", "currency", "football", "freegames", "deals", "live", "createroom")}
     c["verify"] = c["verify"] and fresh                       # verification locks new members: new servers only
     c["football"] = c["football"] and football_ok             # the panel needs the operator's football key
-    c["quran"] = (not found["quran"]) and quran_ok
     c["gogo"] = not found["gogo"]
     c["logs"] = True                                          # GOGO's own staff-only logs, always its own channels
     return c
@@ -79,7 +65,7 @@ def decide(found, fresh, football_ok, quran_ok=False):
 # names of the channels GOGO creates
 N = {"verify": "✅・verify", "welcome": "👋・welcome", "gogo": "🤖・ask-gogo", "weather": "🌦️・weather", "prayer": "🕌・prayer-times",
      "currency": "💱・currency", "football": "⚽・football", "freegames": "🎁・free-games", "deals": "💸・deals", "live": "🔴・live",
-     "createroom": "➕・Create Room", "quran": "📖・quran", "quran_voice": "🕋・Quran Radio"}
+     "createroom": "➕・Create Room"}
 LOGS = {"channel": "📋・logs", "members": "👥・member-logs", "messages": "💬・message-logs", "voice": "🎙️・voice-logs",
         "mod": "🛡️・mod-logs", "server": "🏗️・server-logs"}
 
@@ -111,9 +97,6 @@ def blueprint(guild, create, fresh, gogo_channel_name):
         cats.append({"name": "📺 LIVE", "channels": [txt("live", "Live alerts. Use /live add to add your Twitch or Kick channel.")]})
     if create["createroom"]:
         cats.append({"name": "🎧 VOICE", "channels": [{"name": N["createroom"], "type": "voice"}]})
-    if create["quran"]:
-        cats.append({"name": "📖 QURAN RADIO", "channels": [txt("quran", "Quran radio controls and the ayah of the day."),
-                                                             {"name": N["quran_voice"], "type": "voice"}]})
     cats.append({"name": "📋 GOGO LOGS", "channels": [{"name": n, "type": "text", "topic": "Staff only.", "permission_overwrites": hide}
                                                        for n in LOGS.values()]})
     bp = {"roles": ([{"name": "🔒 Unverified", "color": "#95a5a6", "permissions": "none"},
@@ -141,11 +124,9 @@ HOW = {"welcome": "kept as it is, GOGO did not add a second welcome",
        "currency": "to use GOGO's converter there: `/currency setup #channel`",
        "football": "to use GOGO's football menu there: `/football setup #channel`",
        "freegames": "to use GOGO there: `/freegames #channel`", "deals": "to use GOGO there: `/deals #channel`",
-       "live": "to use GOGO there: `/live setup #channel`", "createroom": "private rooms already exist",
-       "quran": "to use GOGO's Quran radio there: `/quran setup`"}
+       "live": "to use GOGO there: `/live setup #channel`", "createroom": "private rooms already exist"}
 LABEL = {"welcome": "Welcome", "verify": "Verification", "weather": "Weather", "prayer": "Prayer times", "currency": "Currency",
-         "football": "Football", "freegames": "Free games", "deals": "Deals", "live": "Live alerts", "createroom": "Create-room voice",
-         "quran": "Quran radio"}
+         "football": "Football", "freegames": "Free games", "deals": "Deals", "live": "Live alerts", "createroom": "Create-room voice"}
 
 
 class OldLogsView(discord.ui.View):
@@ -232,7 +213,7 @@ async def run(bot, guild):
     fresh = (guild.member_count or 0) <= 5
     football_ok = bool(os.environ.get("FOOTBALL_DATA_KEY") or _env_file("FOOTBALL_DATA_KEY"))
     found = scan(guild)
-    create = decide(found, fresh, football_ok, quran_possible())
+    create = decide(found, fresh, football_ok)
     gogo_name = found["gogo"][0].name if found["gogo"] else N["gogo"]
     print(f"[onboard] {guild.name} ({guild.id}): fresh={fresh}, creating: {', '.join(k for k, v in create.items() if v)}")
     bp = blueprint(guild, create, fresh, gogo_name)
@@ -266,17 +247,6 @@ async def run(bot, guild):
         except Exception as e:
             notes.append(f"{LABEL[key]}: the panel could not be posted ({type(e).__name__}). Run `/{modname} setup #{ch.name}`.")
             print(f"[onboard] {guild.name}: {modname} panel failed: {e}")
-    qt, qv = channels.get(N["quran"]), channels.get(N["quran_voice"])
-    if create["quran"] and qt is not None and qv is not None:
-        try:
-            import quran
-            problem = await quran.install(bot, guild, qt, qv)
-            created.append(f"• {qt.mention} + {qv.mention} (Quran radio, 24/7)")
-            if problem:
-                notes.append(f"Quran radio: created, but it could not start yet ({problem}). Open the panel to retry.")
-        except Exception as e:
-            notes.append(f"Quran radio: the channels exist but the panel failed ({type(e).__name__}). Run `/quran setup`.")
-            print(f"[onboard] {guild.name}: quran failed: {e}")
     for key in ("verify", "welcome", "createroom"):
         ch = channels.get(N[key])
         if create[key] and ch is not None:

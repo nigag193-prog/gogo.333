@@ -714,9 +714,7 @@ def main():
                            ("getroles", "/get role, /get config, /get panel"),
                            ("helpcmd", "/help"),
                            ("onboard", "smart setup when the bot joins a server"),
-                           ("quran", "24/7 Quran radio, control panel and ayah of the day"),
                            ("automation", "scheduled tasks, temporary roles and voice announcements (tell GOGO)"),
-                           ("music", "music player with interactive controls"),
                            ("ownertools", "/removeallroles (owner only), /voicelock, /shutup, /unshutup")):
         try:
             __import__(mod_name).register(bot)

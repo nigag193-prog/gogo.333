@@ -76,7 +76,9 @@ TOPICS = {
                ("/removeallroles", O, "Owner only: removes **every role from every member**. Members with an Owner / "
                 "Founder role (and bots) keep theirs. Anyone else gets “ma3andkch permission”."),
                ("/voicelock on|off", O, "While ON, nobody except Owner / Founder may stay in voice: everyone is "
-                "disconnected at once and anyone who joins is kicked out immediately. Owner channels are exempt.")]),
+                "disconnected at once and anyone who joins is kicked out immediately. Owner channels are exempt."),
+               ("/cleanup", O, "Deletes the leftover Quran / music channels (music and Quran radio were removed), "
+                "after showing the list and asking for confirmation.")]),
     "voice": ("🔊", "Voice",
               "Voice features for communities that live in voice channels.",
               [("➕ Create Room (channel)", E, "Join the *Create Room* voice channel and GOGO makes you a private room named after you; it disappears when empty."),

@@ -1,4 +1,4 @@
-"""Owner tools: /removeallroles, /voicelock, /shutup, /unshutup.
+"""Owner tools: /removeallroles, /voicelock, /shutup, /unshutup, /cleanup.
 
   /removeallroles   OWNER ONLY (server owner or a member with an Owner role). Removes EVERY role from
                     EVERY member, except members who hold an Owner / Founder role (and bots): they keep
@@ -8,13 +8,17 @@
   /voicelock on|off Owner / Founder only. While ON, nobody except Owner / Founder role holders may stay
                     in a voice channel: everyone already in voice is disconnected at once, and anyone who
                     joins (or moves into) a voice channel is disconnected immediately, every time.
-                    Channels whose name contains "owner" are exempt. Bots are never touched, so Quran
-                    radio / music / /stay keep working.
+                    Channels whose name contains "owner" are exempt. Bots are never touched, so /stay
+                    keeps working.
   /shutup @user     Staff (Manage Messages) or Owner / Founder. Every message that user sends is deleted
                     at once and GOGO answers "sir hta traba w t3raf thdar 3ad twali tktb" (the answer
                     deletes itself after a few seconds so the channel stays clean). Owner / Founder and
                     bots can never be shut up.
   /unshutup @user   Lifts /shutup; the user can write normally again.
+  /cleanup          OWNER ONLY. Deletes the leftover Quran / music channels (and their categories when
+                    they become empty) after showing the list and asking for confirmation, and drops the
+                    old quran settings from the config. Music and Quran radio were removed from GOGO;
+                    this is the one command that takes their clutter out of the server.
 
 State is saved per server in guild_config.json -> "<server id>": {"ownertools": {"voicelock": true/false,
 "shutup": [user ids]}}, so the voice lock and the shutup list survive restarts. On startup, if the voice
@@ -30,6 +34,7 @@ OWNER_RE = re.compile(r"(owner|اونر|أونر)", re.I)                       
 PROTECTED_RE = re.compile(r"(owner|founder|fonder|مؤسس|اونر|أونر)", re.I)  # never touched (same as protection.py)
 OWNER_CHANNEL_RE = re.compile(r"owner", re.I)                            # voice channels exempt from /voicelock
 SHUTUP_PHRASE = "sir hta traba w t3raf thdar 3ad twali tktb"
+CLUTTER_RE = re.compile(r"quran|music", re.I)                            # leftover Quran / music channels
 DENIED = "❌ Ma3andkch permission. Had l-commande ghir l-owner li y9dar y-dirha."
 
 
@@ -140,6 +145,72 @@ class _ConfirmRemoveAll(discord.ui.View):
             pass
 
 
+def _clutter_channels(guild):
+    """Channels (and categories) left over from the removed Quran radio / music features."""
+    channels = [c for c in guild.channels
+                if not isinstance(c, discord.CategoryChannel) and CLUTTER_RE.search(c.name)]
+    categories = [c for c in guild.categories if CLUTTER_RE.search(c.name)]
+    return channels, categories
+
+
+class _ConfirmCleanup(discord.ui.View):
+    def __init__(self, bot, invoker_id, channels, categories):
+        super().__init__(timeout=120)
+        self.bot = bot
+        self.invoker_id = invoker_id
+        self.channel_ids = [c.id for c in channels]
+        self.category_ids = [c.id for c in categories]
+
+    async def interaction_check(self, interaction):
+        if interaction.user.id != self.invoker_id:
+            await interaction.response.send_message(DENIED, ephemeral=True)
+            return False
+        return True
+
+    @discord.ui.button(label="✅ Ah, hayid kolchi", style=discord.ButtonStyle.danger)
+    async def confirm(self, interaction, button):
+        self.stop()
+        await interaction.response.defer(ephemeral=True)
+        guild = interaction.guild
+        deleted, failed = [], []
+        for cid in self.channel_ids:
+            channel = guild.get_channel(cid)
+            if channel is None:
+                continue
+            try:
+                await channel.delete(reason=f"GOGO /cleanup by {interaction.user}: Quran/music removed")
+                deleted.append(channel.name)
+            except (discord.Forbidden, discord.HTTPException):
+                failed.append(channel.name)
+        for cid in self.category_ids:                      # categories only once they are empty
+            category = guild.get_channel(cid)
+            if category is None or category.channels:
+                continue
+            try:
+                await category.delete(reason=f"GOGO /cleanup by {interaction.user}: Quran/music removed")
+                deleted.append(category.name)
+            except (discord.Forbidden, discord.HTTPException):
+                failed.append(category.name)
+        cfg = self.bot.config.get(str(guild.id))
+        if isinstance(cfg, dict) and cfg.pop("quran", None) is not None:
+            self.bot.persist()
+        text = "🧹 **Salina.** T7aydo: " + (", ".join(f"`{n}`" for n in deleted) or "walou")
+        if failed:
+            text += f"\n⚠️ Ma t9derch n-7ayed: {', '.join(failed)} (permission na9sa?)"
+        await interaction.followup.send(text, ephemeral=True)
+        try:
+            await self.bot.event_log(guild, "server", "🧹 Cleanup",
+                                     f"{interaction.user.mention} hayid channels dyal Quran/music: "
+                                     + (", ".join(deleted) or "walou"))
+        except Exception:
+            pass
+
+    @discord.ui.button(label="❌ La, cancel", style=discord.ButtonStyle.secondary)
+    async def cancel(self, interaction, button):
+        self.stop()
+        await interaction.response.edit_message(content="✅ T-cancelat. Ma t7ayed walou.", view=None)
+
+
 def register(bot):
     tree = bot.tree
 
@@ -220,6 +291,25 @@ def register(bot):
         else:
             await interaction.response.send_message(
                 f"ℹ️ {user.mention} ma kanch f shutup.", ephemeral=True)
+
+    @tree.command(name="cleanup",
+                  description="Owner only: delete the leftover Quran/music channels from the server")
+    @app_commands.guild_only()
+    async def cleanup(interaction: discord.Interaction):
+        if not _is_owner(interaction.guild, interaction.user):
+            await interaction.response.send_message(DENIED, ephemeral=True)
+            return
+        channels, categories = _clutter_channels(interaction.guild)
+        if not channels and not categories:
+            await interaction.response.send_message(
+                "✅ Ma kayn walou dyal Quran/music f server. N9i deja.", ephemeral=True)
+            return
+        listing = "\n".join(f"• {c.mention} (`{c.name}`)" for c in channels)
+        listing += "".join(f"\n• category `{c.name}` (ila wellat khawya)" for c in categories)
+        await interaction.response.send_message(
+            "🧹 **Cleanup:** ghadi n-7ayed had channels dyal Quran/music:\n" + listing
+            + "\nHadchi **ma kay-t-rje3ch**. Met2akked?",
+            view=_ConfirmCleanup(bot, interaction.user.id, channels, categories), ephemeral=True)
 
     # ---- voice lock enforcement: instant kick on join / move ----------------
     _orig_voice = bot.on_voice_state_update
