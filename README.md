@@ -40,7 +40,7 @@ On bot-hosting / panel hosts without systemd, set the start command to `python3 
 ## Main systems
 
 - **Ask GOGO (`assistant.py`)** — multilingual AI assistant in `#ask-gogo`, per-member threads, custom voice channels (`/vc`), `/faq`.
-- **Owner AI (`owner_ai.py`)** — owner-only commands in Darija: warn/kick/ban/mute, roles, channels, announcements, TTS, `undo` (24h). Dangerous actions ask for confirmation.
+- **Owner AI (`owner_ai.py`)** — owner-only commands in Darija: warn/kick/ban/mute, roles, channels, announcements, `undo` (24h). Dangerous actions ask for confirmation.
 - **Moderation/protection** — `modules.py`, `protection.py` (backup/restore, anti-nuke, server lock), `antispam_guard.py` (SpamShield), `smartmod.py` (AI moderation, off by default), `rolesys.py` (insult filter, Warn 1/2/3).
 - **Levels/economy (`extras.py`, `bot.py`)** — XP, coins, `/daily` (24h), `/shop`, LFG, starboard.
 - **Roles (`getroles.py`, `rolecard.py`)** — `/get role/config/panel`, animated role cards.

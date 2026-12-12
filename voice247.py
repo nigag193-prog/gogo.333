@@ -22,7 +22,6 @@ except ImportError:                       # owner_ai.py is optional
 
 CHECK_SECONDS = 30                        # watchdog: how often it checks that the bot is still in place
 _locks = {}
-PAUSED = set()                      # guild ids where the bot must NOT be pulled back (voice announcement running)
 _last_err = {}
 
 
@@ -53,8 +52,6 @@ async def ensure(bot, gid):
         # Defense in depth: a malformed bot.config (e.g. a blueprint-format
         # file whose keys are section names like 'welcome') must never reach
         # int(gid) -- silently skip it instead of spamming the console.
-        return None
-    if int(gid) in PAUSED:
         return None
     guild, ch = _target(bot, gid)
     if guild is None or ch is None:

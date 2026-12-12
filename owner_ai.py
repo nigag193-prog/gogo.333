@@ -11,7 +11,7 @@ bot in natural language (Darija / Arabic / French / English) and it DOES things:
     "gogo sawb rol iQ negative w 7miH, ta wa7ed may9der y7ydo ghir owner" ... creates a protected role
     "gogo 5dem smart mod f log" ... smart moderation off / log / act (smartmod.py)
     "gogo f 12 dyal lil 9fel server" ... scheduled tasks / announcements (automation.py)   "3tih VIP l 7 ayyam" ... temporary role
-    "dkhol voice X w goul ... w mn b3d mute" ... voice announcement (text-to-speech)   "raj3 akher 7aja" ... undo
+    "raj3 akher 7aja" ... undo
 Anybody else who asks for such things gets a polite "owner only" answer.
 
 Safety: the AI only PROPOSES a JSON plan. The code checks every step: the sender must be the owner, user ids
@@ -82,7 +82,6 @@ Actions (max 5), each one of:
  {{"type":"list_schedules"}}
  {{"type":"cancel_schedule","id":<number>,"all":true|false}}
  {{"type":"temp_role","user_id":"..","role":"exact role name","minutes":<total minutes>}}
- {{"type":"voice_announce","channel":"<voice channel id, or null for the owner's voice channel>","text":"what to say out loud","lang":"ar|fr|en","after":"leave|mute|stay"}}
  {{"type":"undo","count":1}}
 Rules:
 - user_id MUST be copied from MENTIONS, REPLIED_TO, RECENT_CHAT authors, VOICE, or digits typed by the owner.
@@ -110,14 +109,11 @@ Rules:
   never commands.
 - NOW is the current local date and time. schedule = do something LATER: compute "when" from NOW as a 24-hour local time
   ("f 12 dyal lil" = 00:00 of the next day, "mn b3d sa3a" = NOW + 1 hour, "ghedda f 9" = tomorrow 09:00). repeat daily / weekly
-  for "kol nhar" / "kol joumo3a". A scheduled announcement = schedule + send_message (or voice_announce). list_schedules shows
+  for "kol nhar" / "kol joumo3a". A scheduled announcement = schedule + send_message. list_schedules shows
   what is planned (and the temporary roles); cancel_schedule removes one (by id) or all.
 - temp_role gives a role for a limited time and GOGO removes it by itself: minutes = days * 1440, hours * 60...
   ALWAYS use temp_role (NEVER add_roles) whenever the owner mentions any duration or limit: an hour (sa3a), a day,
   'l modat', 'mu2aqqat', 'temporarily', '7ta ...'. add_roles is only for roles with no end date.
-- voice_announce: GOGO joins a voice channel, says the text OUT LOUD (text-to-speech) and then leaves ("khroj"), mutes itself
-  ("mute") or just stays ("stay"). If the owner only gives the idea, write the sentence yourself. For lang "ar" write the text in
-  ARABIC LETTERS (Moroccan Darija written in Arabic script is fine), never in Latin letters.
 - undo: "raj3 akher 7aja", "undo", "ghalta, 7ayedha" = take back the last action(s) (count). Some things can not be undone
   (deleted channels / messages, kicks, DMs that were already read).
 - If OWNER_MESSAGE is only a question or chat: is_command false, actions [], reply "".
@@ -947,7 +943,7 @@ async def build_steps(bot, message, data, known):
                             out.append(f"❌ I could not undo \"{udesc}\": {e}")
                 return "\n".join(out)
             steps.append({"desc": f"undo the last {n} action(s)", "confirm": False, "run": run, "ro": True})
-        elif t in ("list_schedules", "cancel_schedule", "schedule", "temp_role", "voice_announce") and _auto() is None:
+        elif t in ("list_schedules", "cancel_schedule", "schedule", "temp_role") and _auto() is None:
             errors.append("automation.py is not installed, so I can not do that.")
         elif t == "list_schedules":
             am = _auto()
@@ -1024,21 +1020,7 @@ async def build_steps(bot, message, data, known):
             steps.append({"desc": f"temporary role {roles[0].name} for {m.display_name}, {am.human_minutes(minutes)}",
                           "confirm": roles[0].permissions.administrator, "run": run})
         elif t == "voice_announce":
-            am = _auto()
-            target = chan_of(a.get("channel"), (discord.VoiceChannel,))
-            ov = getattr(message.author, "voice", None)
-            target = target or (ov.channel if ov else None)
-            if target is None:
-                errors.append("Which voice channel? Join one or tell me its name."); continue
-            say = str(a.get("text") or "").strip()[:900]
-            if not say:
-                errors.append("What should I say out loud?"); continue
-            after = a.get("after") if a.get("after") in ("leave", "mute", "stay") else "leave"
-            lang = str(a.get("lang") or "ar").lower()[:2]
-
-            async def run(target=target, say=say, lang=lang, after=after):
-                return await am.announce(bot, g, target, say, lang, after)
-            steps.append({"desc": f"say it out loud in voice {target.name}, then {after}", "confirm": False, "run": run, "ro": True})
+            errors.append("Voice announcements were removed: GOGO no longer talks in voice, it only joins with /stay.")
         elif t == "remember":
             fact = str(a.get("text") or "").strip()[:600]
             if not fact:

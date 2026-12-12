@@ -714,7 +714,7 @@ def main():
                            ("getroles", "/get role, /get config, /get panel"),
                            ("helpcmd", "/help"),
                            ("onboard", "smart setup when the bot joins a server"),
-                           ("automation", "scheduled tasks, temporary roles and voice announcements (tell GOGO)"),
+                           ("automation", "scheduled tasks and temporary roles (tell GOGO)"),
                            ("ownertools", "/removeallroles (owner only), /voicelock, /shutup, /unshutup")):
         try:
             __import__(mod_name).register(bot)

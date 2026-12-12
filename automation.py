@@ -3,27 +3,16 @@
   * Scheduled tasks      "gogo f 12 dyal lil 9fel server w f 8 7ellou"   /   "kol nhar f 9 kteb f #annonces ..."
                          The planned actions are saved in automation.json and run at the time, even after a restart.
   * Temporary roles      "gogo 3tih @Ali rol VIP l 7 ayyam"              -> the role is removed by itself
-  * Voice announcements  "gogo dkhol voice X w goul fiha ... w mn b3d mute / khroj"
-                         GOGO joins the voice channel, says the sentence out loud (text-to-speech) and then
-                         leaves, mutes itself or stays, as ordered.
   * "gogo raj3 akher 7aja" (undo) lives in owner_ai.py; the actions here register how to be taken back.
-
-Needs (requirements-bot.txt):   edge-tts    (the voice)
-                                imageio-ffmpeg    (only if ffmpeg is not installed on the host)
-                                PyNaCl + davey    (voice, already needed for /stay)
 
 .env options (all optional):
     TIMEZONE=Africa/Casablanca       the owner's time zone (names like Europe/Paris also work)
-    GOGO_VOICE_AR=ar-MA-JamalNeural  voice per language (AR / FR / EN / ES), e.g. ar-MA-MounaNeural for a woman
-    GOGO_VOICE_RATE=-6%              speaking speed (-15% slower ... +10% faster); slower = clearer
 """
 import asyncio
 import datetime
 import json
 import os
 import re
-import shutil
-import tempfile
 import threading
 import time
 import types
@@ -31,10 +20,8 @@ import types
 import discord
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-VOICES = {"ar": "ar-MA-JamalNeural", "fr": "fr-FR-HenriNeural", "en": "en-US-GuyNeural", "es": "es-ES-AlvaroNeural"}
 LATE_SECONDS = 7200            # a one-time task that is more than 2 h late (bot was off) is skipped, not run
 _lock = threading.Lock()
-_voice_locks = {}
 
 
 def _env(name, default=""):
@@ -326,132 +313,6 @@ async def loop(bot):
         except Exception as e:
             bot.log(f"[automation] {type(e).__name__}: {e}")
         await asyncio.sleep(20)
-
-
-# ---------------------------------------------------------------- voice announcements
-def _ffmpeg():
-    exe = shutil.which("ffmpeg")
-    if exe:
-        return exe
-    try:
-        import imageio_ffmpeg
-        return imageio_ffmpeg.get_ffmpeg_exe()
-    except Exception:
-        return None
-
-
-async def _prerender(ff, src):
-    """mp3 -> raw 48 kHz stereo PCM, with a short silence before (so the start is never cut), even volume,
-    and a short silence after. Done BEFORE joining voice, so playing it is just reading a file (no lag)."""
-    out = src.rsplit(".", 1)[0] + ".pcm"
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            ff, "-y", "-nostdin", "-loglevel", "error", "-i", src,
-            "-af", "aformat=channel_layouts=stereo,adelay=500|500,loudnorm=I=-16:TP=-1.5:LRA=11,apad=pad_dur=0.4",
-            "-f", "s16le", "-ar", "48000", "-ac", "2", out,
-            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
-        _, err = await asyncio.wait_for(proc.communicate(), timeout=60)
-        if proc.returncode == 0 and os.path.exists(out) and os.path.getsize(out) > 3840 * 10:
-            return out
-        print(f"[automation] ffmpeg could not prepare the voice file: {(err or b'')[-200:].decode(errors='ignore')}")
-    except Exception as e:
-        print(f"[automation] voice pre-render failed: {type(e).__name__}: {e}")
-    return None
-
-
-async def announce(bot, g, channel, text, lang="ar", after="leave"):
-    """Join `channel`, say `text` with text-to-speech, then leave / mute / stay. Returns a text for the owner."""
-    try:
-        import edge_tts
-    except ImportError:
-        return "❌ For voice announcements add `edge-tts` to requirements-bot.txt (and `imageio-ffmpeg` if the host has no ffmpeg)."
-    ff = _ffmpeg()
-    if not ff:
-        return "❌ ffmpeg is missing on this host: add `imageio-ffmpeg` to requirements-bot.txt."
-    perms = channel.permissions_for(g.me)
-    if not (perms.connect and perms.speak):
-        return f"❌ I need the Connect and Speak permissions on {channel.name}."
-    if any("\u0600" <= c <= "\u06ff" for c in text):
-        lang = "ar"
-    voice = _env(f"GOGO_VOICE_{lang.upper()}", VOICES.get(lang, VOICES["en"]))
-    try:
-        import voice247
-        paused = voice247.PAUSED
-    except ImportError:
-        voice247, paused = None, set()
-    lock = _voice_locks.setdefault(g.id, asyncio.Lock())
-    async with lock:
-        path = os.path.join(tempfile.gettempdir(), f"gogo_tts_{g.id}_{int(time.time() * 1000)}.mp3")
-        try:
-            rate = _env("GOGO_VOICE_RATE", "-6%")
-            if not re.match(r"^[+-]\d{1,2}%$", rate):
-                rate = "-6%"
-            await edge_tts.Communicate(text[:900], voice, rate=rate).save(path)
-        except Exception as e:
-            return f"❌ The text-to-speech service did not answer ({type(e).__name__}: {e})."
-        pcm = await _prerender(ff, path)              # heavy work first, then join
-        paused.add(g.id)                              # the /stay watchdog must not drag me back during the announcement
-        outcome = ""
-        try:
-            vc = g.voice_client
-            if vc and vc.is_connected():
-                if vc.channel.id != channel.id:
-                    await vc.move_to(channel)
-            else:
-                if vc:
-                    await vc.disconnect(force=True)
-                vc = await channel.connect(self_deaf=True, timeout=30)
-            await g.change_voice_state(channel=channel, self_mute=False, self_deaf=True)
-            for _ in range(20):                           # wait until the voice connection is really ready
-                if vc.is_connected():
-                    break
-                await asyncio.sleep(0.25)
-            await asyncio.sleep(1.2)
-            done, loop_ = asyncio.Event(), asyncio.get_running_loop()
-            stream = open(pcm, "rb") if pcm else None
-
-            def finished(e):
-                if stream:
-                    stream.close()
-                loop_.call_soon_threadsafe(done.set)
-
-            if stream:
-                source = discord.PCMAudio(stream)
-            else:                                         # fallback: let ffmpeg decode while playing
-                source = discord.FFmpegPCMAudio(path, executable=ff, before_options="-nostdin", options="-vn")
-            vc.play(source, after=finished)
-            await asyncio.wait_for(done.wait(), timeout=180)
-            await asyncio.sleep(0.5)
-            cfg = bot.config.get(str(g.id))
-            stay = isinstance(cfg, dict) and cfg.get("stay_voice")
-            if after == "leave":
-                if stay and voice247 is not None:
-                    paused.discard(g.id)
-                    await voice247.ensure(bot, g.id)
-                    outcome = "went back to my /stay channel"
-                else:
-                    await vc.disconnect(force=True)
-                    outcome = "left the voice channel"
-            else:
-                if after == "mute":
-                    await g.change_voice_state(channel=channel, self_mute=True, self_deaf=True)
-                    outcome = "muted myself and stayed there"
-                else:
-                    outcome = "stayed there"
-                if stay:                              # this channel is now my home for /stay
-                    cfg["stay_voice"] = {"channel_id": channel.id}
-                    bot.persist()
-        except Exception as e:
-            return f"❌ I could not do the voice announcement ({type(e).__name__}: {e}). Voice needs PyNaCl and davey."
-        finally:
-            paused.discard(g.id)
-            for f in (path, pcm):
-                try:
-                    if f:
-                        os.remove(f)
-                except OSError:
-                    pass
-    return f"🔊 I said it in {channel.name} and {outcome}."
 
 
 # ---------------------------------------------------------------- start-up

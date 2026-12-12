@@ -63,13 +63,12 @@ TOPICS = {
              ("/appeal reason", E, "A member who thinks an AI moderation action was a mistake explains why; the staff can approve it in one click.")]),
     "owner": ("👑", "Owner assistant & automation",
               "The **server owner** (verified by Discord itself) can talk to GOGO in everyday language and it executes: moderation, roles, "
-              "channels, announcements, voice. Everyone else gets a polite refusal. Address the bot with *@GOGO* or *gogo ...*, "
+              "channels and announcements. Everyone else gets a polite refusal. Address the bot with *@GOGO* or *gogo ...*, "
               "or write in #ask-gogo.",
               [("“warn him” (as a reply)", O, "Warns the author of the message you replied to."),
                ("“kick / ban / mute @user 30 min”", O, "Moderation by sentence. Role hierarchy and the owner are always protected."),
                ("“give @user role X for 1 hour”", O, "Temporary roles: GOGO removes the role by itself at the right time."),
                ("“at 9 pm post … in #news”", O, "Scheduled tasks, also recurring (daily / weekly). They survive restarts."),
-               ("“say … in voice”", O, "Joins a voice channel and announces your sentence with text-to-speech, then leaves or stays."),
                ("“write the rules in #rules and pin”", O, "GOGO writes the text, posts it and pins it. It can also create, edit, lock or delete channels and roles."),
                ("“remember that …”", O, "Long-term memory: GOGO keeps the fact and uses it in later answers. Say *forget …* to remove it."),
                ("“add #info to your knowledge”", O, "Knowledge base: GOGO reads the channel and uses it to answer members' questions."),
