@@ -932,10 +932,13 @@ class ServerBot(discord.Client):
     async def _sweep_ladder_roles(self, guild):
         """Fix members holding several ⭐ Level roles (or a role above their
         XP level after the curve change): keep only the current one."""
+        self.log(f"[levels] ladder sweep starting in {guild.name} "
+                 f"({guild.member_count} members)...")
         try:
-            await guild.chunk()
-        except discord.HTTPException:
-            pass
+            await asyncio.wait_for(guild.chunk(), timeout=30)
+        except Exception as e:
+            self.log(f"[levels] member chunk failed in {guild.name} "
+                     f"({type(e).__name__}: {e}); sweeping cached members only.")
         fixed = 0
         for member in guild.members:
             if member.bot:
@@ -956,26 +959,33 @@ class ServerBot(discord.Client):
 
     async def _ensure_xp_roles_all(self):
         """Create the XP roles on startup, so they show up in the server
-        without waiting for someone to level up or earn ⭐ HR XP."""
+        without waiting for someone to level up or earn ⭐ HR XP, then sweep
+        duplicate level roles. Never dies silently: every outcome is logged."""
         for guild in list(self.guilds):
-            if not self._levels_enabled(guild):
-                # Still clean up duplicate level roles if any exist: the
-                # owner wants one level role per member either way.
-                if any(r.name.startswith("⭐ Level ") for r in guild.roles):
-                    self.log(f"[levels] levels off in {guild.name}, but level roles "
-                             "exist: running the ladder sweep anyway.")
-                    await self._sweep_ladder_roles(guild)
-                else:
-                    self.log(f"[levels] levels off in {guild.name}, run /setup-xp-roles to enable.")
-                continue
-            created, _existing, failed = await self._ensure_xp_roles(guild)
-            await self._sweep_ladder_roles(guild)
-            if failed:
-                self.log(f"[levels] Cannot create XP roles in {guild.name}: {', '.join(failed)} - "
-                         "the bot role must be above the roles it creates "
-                         "(drag the GOGO role up in Server Settings).")
-            elif created:
-                self.log(f"[levels] XP roles ready in {guild.name}: created {', '.join(r.name for r in created)}.")
+            try:
+                if not self._levels_enabled(guild):
+                    # Still clean up duplicate level roles if any exist: the
+                    # owner wants one level role per member either way.
+                    if any(r.name.startswith("⭐ Level ") for r in guild.roles):
+                        self.log(f"[levels] levels off in {guild.name}, but level roles "
+                                 "exist: running the ladder sweep anyway.")
+                        await self._sweep_ladder_roles(guild)
+                    else:
+                        self.log(f"[levels] levels off in {guild.name}, "
+                                 "run /setup-xp-roles to enable.")
+                    continue
+                created, _existing, failed = await self._ensure_xp_roles(guild)
+                await self._sweep_ladder_roles(guild)
+                if failed:
+                    self.log(f"[levels] Cannot create XP roles in {guild.name}: "
+                             f"{', '.join(failed)} - the bot role must be above the "
+                             "roles it creates (drag the GOGO role up in Server Settings).")
+                elif created:
+                    self.log(f"[levels] XP roles ready in {guild.name}: created "
+                             f"{', '.join(r.name for r in created)}.")
+            except Exception as e:
+                self.log(f"[levels] XP roles start-up failed in {guild.name} "
+                         f"({type(e).__name__}: {e})")
 
 
     async def _dm(self, member, embed):
