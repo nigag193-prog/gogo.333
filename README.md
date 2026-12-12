@@ -57,7 +57,7 @@ React to get a role, remove your reaction to drop it again. The panel holds at m
 
 ## XP, voice time and level roles
 
-- **Messages:** 15–25 XP per message (60s cooldown). **Voice:** 20 XP per 10 minutes in a voice channel (AFK time does not count, bots do not count). Level = `sqrt(XP / 50)`.
+- **Messages:** 15–25 XP per message (60s cooldown). **Voice:** 20 XP per 10 minutes in a voice channel (AFK time does not count, bots do not count). Level = `sqrt(XP / 100)` (Level 1 = 100 XP, Level 5 = 2,500 XP, Level 10 = 10,000 XP).
 - **Ladder roles:** on every level-up the bot auto-creates (if missing) and gives the role **⭐ Level 1** … **⭐ Level 10** (gradient purple → gold, hoisted), and removes the lower ladder roles, so only the highest one shows. Above level 10 you keep ⭐ Level 10.
 - **⭐ HR XP:** awarded when a member reaches **60 total minutes in voice** or **Level 10**. On award, the member gets a **DM** ("Mabrouk, you earned ⭐ HR XP…") and a gold log in the members log channel ("⭐ HR XP role awarded", with Level / Total XP / Voice minutes / Reason). Every level-up also sends a short DM + a "⬆️ Level up" log.
 - **Protection:** only the **Owner** and a **Founder** (role name containing "founder", e.g. 💫 [HR] Founder) may remove ⭐ HR XP or a ⭐ Level role. If anyone else removes one, the bot puts it back immediately and logs "🛡️ Protected role removal blocked" in the mod log. The bot itself is allowed (it swaps ladder roles on level-up).

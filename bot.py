@@ -871,6 +871,43 @@ class ServerBot(discord.Client):
                 created.append(role)
         return created, existing, failed
 
+    async def _sync_ladder_role(self, guild, member, ladder_level):
+        """Member keeps ONLY their current ⭐ Level role: reaching Level 2
+        removes ⭐ Level 1, and so on. ladder_level 0 removes them all."""
+        role = await self._ensure_level_role(guild, ladder_level) if ladder_level >= 1 else None
+        others = [r for r in list(member.roles)
+                  if r.name.startswith("⭐ Level ") and r != role]
+        try:
+            if role is not None and role not in member.roles:
+                await member.add_roles(role, reason="GOGO level reward")
+            if others:
+                await member.remove_roles(*others, reason="GOGO level reward: only the current level role stays")
+        except discord.HTTPException as e:
+            self.log(f"[levels] could not sync level role for {member} in {guild.name}: {e} "
+                     "(is the GOGO role above the XP roles?)")
+        return role
+
+    async def _sweep_ladder_roles(self, guild):
+        """Fix members holding several ⭐ Level roles (or a role above their
+        XP level after the curve change): keep only the current one."""
+        fixed = 0
+        for member in guild.members:
+            if member.bot:
+                continue
+            held = [r for r in member.roles if r.name.startswith("⭐ Level ")]
+            if not held:
+                continue
+            _pos, xp = self.db.rank(guild.id, member.id)
+            want = min(level_for(xp), LEVEL_LADDER_MAX)
+            want_name = f"⭐ Level {want}" if want >= 1 else None
+            if len(held) == 1 and held[0].name == want_name:
+                continue
+            await self._sync_ladder_role(guild, member, want)
+            fixed += 1
+        if fixed:
+            self.log(f"[levels] ladder sweep in {guild.name}: fixed {fixed} member(s) "
+                     "to keep only their current level role.")
+
     async def _ensure_xp_roles_all(self):
         """Create the XP roles on startup, so they show up in the server
         without waiting for someone to level up or earn ⭐ HR XP."""
@@ -882,6 +919,7 @@ class ServerBot(discord.Client):
                 self.log(f"[levels] levels off in {guild.name}, skipping XP roles.")
                 continue
             created, _existing, failed = await self._ensure_xp_roles(guild)
+            await self._sweep_ladder_roles(guild)
             if failed:
                 self.log(f"[levels] Cannot create XP roles in {guild.name}: {', '.join(failed)} - "
                          "the bot role must be above the roles it creates "
@@ -961,17 +999,7 @@ class ServerBot(discord.Client):
                     pass
         ladder_level = min(level, LEVEL_LADDER_MAX)
         if ladder_level >= 1:
-            role = await self._ensure_level_role(guild, ladder_level)
-            if role is not None:
-                try:
-                    if role not in member.roles:
-                        await member.add_roles(role, reason="GOGO level reward")
-                    lower = [r for r in list(member.roles)
-                             if r.name.startswith("⭐ Level ") and r != role]
-                    if lower:
-                        await member.remove_roles(*lower, reason="GOGO level reward")
-                except discord.HTTPException:
-                    pass
+            await self._sync_ladder_role(guild, member, ladder_level)
         emb = discord.Embed(
             title=f"🎉 You reached Level {level}!",
             description=(f"Mabrouk {member.mention}! You reached **Level {level}** in "

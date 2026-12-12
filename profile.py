@@ -60,14 +60,14 @@ async def _avatar_png(member, size=256):
 
 
 def _level(xp):
-    return int((max(0, xp) / 50) ** 0.5)
+    return int((max(0, xp) / 100) ** 0.5)
 
 
 def _progress(xp):
-    """(level, xp_into_level, xp_needed_for_next) with level = sqrt(xp/50)."""
+    """(level, xp_into_level, xp_needed_for_next) with level = sqrt(xp/100)."""
     level = _level(xp)
-    base = 50 * level * level
-    nxt = 50 * (level + 1) * (level + 1)
+    base = 100 * level * level
+    nxt = 100 * (level + 1) * (level + 1)
     return level, xp - base, nxt - base
 
 
