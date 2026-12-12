@@ -308,14 +308,23 @@ class ServerBot(discord.Client):
             pass
 
     async def _audit(self, guild, action, target_id, seconds=20):
+        entry, _readable = await self._audit_entry(guild, action, target_id, seconds)
+        return entry
+
+    async def _audit_entry(self, guild, action, target_id, seconds=20):
+        """(entry or None, audit log readable?). Forbidden means the bot
+        lacks View Audit Log: callers must not treat that as "unknown
+        executor", or the owner himself gets blocked."""
         try:
             async for e in guild.audit_logs(limit=20, action=action):
                 if (e.target is not None and e.target.id == target_id
                         and (discord.utils.utcnow() - e.created_at).total_seconds() < seconds):
-                    return e
-        except (discord.Forbidden, discord.HTTPException):
+                    return e, True
+        except discord.Forbidden:
+            return None, False
+        except discord.HTTPException:
             pass
-        return None
+        return None, True
 
     async def track_mod_action(self, guild, executor, action):
         """Alert the staff when one person kicks/bans 3+ people in 60 seconds."""
@@ -509,7 +518,18 @@ class ServerBot(discord.Client):
             if not protected:
                 return removed
         await asyncio.sleep(1.5)  # let the audit log catch up
-        entry = await self._audit(guild, discord.AuditLogAction.member_update, after.id)
+        entry, readable = await self._audit_entry(
+            guild, discord.AuditLogAction.member_update, after.id)
+        if not readable:
+            # Without View Audit Log the guard cannot tell the owner from a
+            # griefer, and restoring would block the owner himself (and the
+            # ladder sweep). Pause the guard and say so in the console.
+            if not getattr(self, "_audit_warned", False):
+                self._audit_warned = True
+                self.log("[levels] CANNOT read the audit log in "
+                         f"{guild.name}: give GOGO the View Audit Log permission. "
+                         "XP role guard is paused until then, removals are allowed.")
+            return removed
         executor = entry.user if entry else None
         allowed = False
         if executor is not None:
@@ -926,19 +946,22 @@ class ServerBot(discord.Client):
             await self._sync_ladder_role(guild, member, want)
             fixed += 1
             await asyncio.sleep(0.3)    # stay clear of role-edit rate limits
-        if fixed:
-            self.log(f"[levels] ladder sweep in {guild.name}: fixed {fixed} member(s) "
-                     "to keep only their current level role.")
+        self.log(f"[levels] ladder sweep in {guild.name}: fixed {fixed} member(s) "
+                 "to keep only their current level role.")
 
     async def _ensure_xp_roles_all(self):
         """Create the XP roles on startup, so they show up in the server
         without waiting for someone to level up or earn ⭐ HR XP."""
         for guild in list(self.guilds):
-            if self.gcfg(guild).get("levels") is None:
-                self.log(f"[levels] no levels config in {guild.name}, run /setup-xp-roles to enable.")
-                continue
             if not self._levels_enabled(guild):
-                self.log(f"[levels] levels off in {guild.name}, skipping XP roles.")
+                # Still clean up duplicate level roles if any exist: the
+                # owner wants one level role per member either way.
+                if any(r.name.startswith("⭐ Level ") for r in guild.roles):
+                    self.log(f"[levels] levels off in {guild.name}, but level roles "
+                             "exist: running the ladder sweep anyway.")
+                    await self._sweep_ladder_roles(guild)
+                else:
+                    self.log(f"[levels] levels off in {guild.name}, run /setup-xp-roles to enable.")
                 continue
             created, _existing, failed = await self._ensure_xp_roles(guild)
             await self._sweep_ladder_roles(guild)
