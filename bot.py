@@ -488,12 +488,14 @@ class ServerBot(discord.Client):
         return role.name == HR_XP_ROLE_NAME or role.name.startswith("⭐ Level ")
 
     def _is_founder_or_owner(self, guild, member):
-        """member: a guild Member (the executor). True for the guild owner or a Founder."""
+        """member: a guild Member (the executor). True for the guild owner,
+        an Owner-role holder, or a Founder."""
         if member is None:
             return False
         if member.id == guild.owner_id:
             return True
-        return any("founder" in r.name.casefold() for r in getattr(member, "roles", []))
+        return any("founder" in r.name.casefold() or "owner" in r.name.casefold()
+                   for r in getattr(member, "roles", []))
 
     async def _guard_xp_roles(self, before, after, removed):
         """Restore protected XP roles removed by someone who may not remove them.
@@ -543,6 +545,9 @@ class ServerBot(discord.Client):
         for role in protected:
             if allowed:
                 continue
+            self.log(f"[levels] guard restoring {role.name} for {after} in {guild.name}: "
+                     f"executor={executor} (id={getattr(executor, 'id', None)}, "
+                     f"guild owner id={guild.owner_id})")
             try:
                 await after.add_roles(role, reason="GOGO: protected XP role")
             except discord.HTTPException:
