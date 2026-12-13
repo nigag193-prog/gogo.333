@@ -86,12 +86,31 @@ QUESTIONS = [  # (question, accepted answers)
 INSULT_WORDS = ("7mar", "hmar", "kelb", "kalb", "zbi", "9ahba", "qahba", "ghabi",
                 "stupid", "idiot", "sakt", "skot", "ma katfhamch", "bot khayb",
                 "useless", "trash", "nul", "khaniz")
+INTRO_LINES = [
+    "wa sahbi, 3andi lik sou2al 😏",
+    "hbes chno katdir, ja wa9t l-imti7an 😂",
+    "sou2al surprise lik a {who} 👀",
+    "ila jawbti sahih, coins f jibek 🪙",
+    "ana w nta daba, sou2al wahad w nsaliw 😎",
+    "ma t-hrabch, sou2alek wsal 🎤",
+]
+CORRECT_LINES = [
+    "Sahih a sahbi! Ma kontch mtwa9a3ha mennek 😂",
+    "GG {who}! Jawb sahih, ana mhtaramk daba 🔥",
+    "Wa sahih! Rak dki aktar ma kont kan-tsawwar 👑",
+    "Bravo {who}, jibtiha! 🎉",
+    "Sahih 100%! Safya, rbahti w ana skhatt 😄",
+]
 ROAST_LINES = [
     "Mkalkh 😂 ma3rftich l-jawab w khtarti tsabni? Jawb a sahbi, machi s3ib",
     "Hahaha, sabbni kima bghiti, walakin l-jawab ba9i ma 3titihch 😏 Fakar chwia",
     "Ana bot w 3andi jawab, nta insan w ma 3andekch? 😂 Yallah jawb",
     "L-insult ma ghadi y-jawbekch 3la sou2al a {who} 😌 Rakez w jawb",
     "Zid sabb, ana ghadi n-b9a hna 7ta tjawb 😎 Sou2al ba9i kay-tsannak",
+    "Sabbni w jawb, jouj f marra wahda ila 9darti 😂",
+    "Kalamek kbira w jawabek ghayb a {who} 😏",
+    "Ana ma kan-tz3afch, ana kan-tsanna l-jawab ghir 😌",
+    "Roast dyalek da3if, b7al jawabek li ma jaach 😂 Yallah jawb",
 ]
 PERSUADE_LINES = [
     "9rib a {who}... fakar chwia akhor, rak 9ader 3liha 💪",
@@ -100,6 +119,10 @@ PERSUADE_LINES = [
     "Ma t-staslamch a {who}, l-jawab 9rib mennek aktar ma kat-tsawwar 👀",
     "Ghalat, walakin ma ghadi n-goul likch l-jawab 😏 Zid 7awel",
     "Rak kat-9arreb... wla kat-b3ad? 😂 Kamal, ana kay-tsannak",
+    "La a {who}, hadak jawab dyal wahed nayem 😴 Fi9 w jawb",
+    "Mohawala zwina walakin ghalta, zid wahda akhra 💪",
+    "Ana 3andi l-jawab w nta la... ghadi t-jibo, ana 3arfek 😏",
+    "Fakar b 3a9lek machi b zrba a {who} 🤔",
 ]
 
 
@@ -350,28 +373,13 @@ async def start_quiz(bot, guild, member=None):
             return None
         member = random.choice(candidates)
     channel = random.choice(channels)
-    question, answers = None, []
-    raw = await _ai_line(
-        bot, "Invent ONE fun general-knowledge question in Moroccan Darija "
-        "(Latin script), easy-medium, with a short clear answer. Reply ONLY as "
-        "JSON: {\"q\": \"question\", \"a\": [\"answer\", \"synonym\"]}",
-        f"For member {member.display_name}, seed {random.randint(1, 999999)}")
-    if raw:
-        try:
-            import json
-            data = json.loads(raw[raw.index("{"):raw.rindex("}") + 1])
-            question = str(data["q"]).strip()
-            answers = [str(a).casefold().strip() for a in data["a"] if str(a).strip()]
-        except Exception:
-            question, answers = None, []
-    if not question or not answers:
-        question, answers = random.choice(QUESTIONS)
-    intro = await _ai_line(
-        bot, "You are GOGO, a playful member of HERMANOS Discord. Write ONE short "
-        "Darija (Latin script) line calling this member out for a surprise "
-        "question, teasing him a bit. Do NOT write the question itself. No quotes.",
-        member.display_name)
-    text = (f"{member.mention} {intro or 'wa sahbi, 3andi lik sou2al 😏'}\n"
+    # instant: question from the bank, no AI call (adam: GOGO was too slow)
+    pool = [q for q in QUESTIONS
+            if q[0] != _last_line.get((guild.id, "question"))]
+    question, answers = random.choice(pool or QUESTIONS)
+    _last_line[(guild.id, "question")] = question
+    intro = _pick_line(guild.id, "intro", INTRO_LINES, who=member.display_name)
+    text = (f"{member.mention} {intro}\n"
             f"❓ **{question}**\nJawb hna, ana kay-tsannak 👀")
     try:
         await channel.send(text)
@@ -406,16 +414,8 @@ async def on_message(bot, message):
             return
         text = (message.content or "").casefold()
         if any(w in text for w in INSULT_WORDS):
-            line = await _ai_line(
-                bot, "You are GOGO, a playful Discord member. The member insulted you "
-                "instead of answering your quiz question. Roast him back in ONE short "
-                "Darija (Latin script) line, funny not truly offensive, like 'mkalkh, "
-                "ma3rftich l-jawab w khtarti tsabni?', and push him to answer. "
-                "Different every time. No quotes.",
-                f"{message.author.display_name} said: {message.content[:200]}")
-            if not line:
-                line = _pick_line(message.guild.id, "roast", ROAST_LINES,
-                                  who=message.author.display_name)
+            line = _pick_line(message.guild.id, "roast", ROAST_LINES,
+                              who=message.author.display_name)
             await message.reply(line)
             return
         accepted = [a for a in answers.split("\n") if a]
@@ -423,25 +423,12 @@ async def on_message(bot, message):
         # answer to "ch7al men 9alb 3and l-octopus?" (answer "3").
         correct = any(re.search(r"(?<!\w)" + re.escape(a) + r"(?!\w)", text)
                       for a in accepted)
-        if not correct and getattr(bot, "ai_key", None):
-            verdict = await _ai_line(
-                bot, "Judge a quiz answer. Reply ONLY 'yes' if the answer is "
-                "essentially correct (synonyms, spelling, Darija/French/English "
-                "all count), else ONLY 'no'.",
-                f"Question: {question}\nCorrect answers: {accepted}\n"
-                f"Member answered: {message.content[:300]}")
-            correct = bool(verdict and verdict.casefold().startswith("yes"))
         if correct:
             _quiz_clear(bot, message.guild.id)
             _gift_coins(bot, message.guild.id, user_id, QUIZ_REWARD)
-            line = await _ai_line(
-                bot, "You are GOGO, playful Discord member. The member answered your "
-                "quiz question CORRECTLY. Congratulate him in ONE short Darija "
-                "(Latin script) line, a bit surprised/proud. No quotes.",
-                message.author.display_name)
-            await message.reply(
-                f"✅ {line or 'Sahih a sahbi! Ma kontch mtwa9a3ha mennek 😂'} "
-                f"+{QUIZ_REWARD} coins 🪙")
+            line = _pick_line(message.guild.id, "correct", CORRECT_LINES,
+                              who=message.author.display_name)
+            await message.reply(f"✅ {line} +{QUIZ_REWARD} coins 🪙")
             return
         attempts += 1
         if attempts >= QUIZ_MAX_ATTEMPTS:
@@ -453,16 +440,8 @@ async def on_message(bot, message):
         _conn(bot).execute("UPDATE gogo_quiz SET attempts=? WHERE guild=?",
                            (attempts, message.guild.id))
         _conn(bot).commit()
-        line = await _ai_line(
-            bot, "You are GOGO, playful Discord member running a quiz. The member's "
-            "answer is WRONG. In ONE short Darija (Latin script) line: tease him, "
-            "play with his mind, give a tiny hint without the answer, and persuade "
-            "him to try again. Different every time. No quotes.",
-            f"Question: {question}\nCorrect: {accepted[0]}\nHe answered: "
-            f"{message.content[:200]}\nAttempt {attempts}/{QUIZ_MAX_ATTEMPTS}")
-        if not line:
-            line = _pick_line(message.guild.id, "persuade", PERSUADE_LINES,
-                              who=message.author.display_name)
+        line = _pick_line(message.guild.id, "persuade", PERSUADE_LINES,
+                          who=message.author.display_name)
         await message.reply(line)
     except Exception as e:
         bot.log(f"[gogolife] quiz error: {e}")
@@ -474,16 +453,17 @@ async def _quiz_loop(bot):
         try:
             hour = datetime.datetime.now().hour
             today = datetime.date.today().isoformat()
-            if 17 <= hour <= 22:
+            if 16 <= hour <= 22:
                 for guild in bot.guilds:
-                    if not _announce_channel(bot, guild):
-                        continue
                     row = _conn(bot).execute(
                         "SELECT day FROM gogo_quiz_day WHERE guild=?",
                         (guild.id,)).fetchone()
                     if row and row[0] == today:
                         continue
-                    if random.random() < 0.25:   # random moment in the evening
+                    # adam: GOGO asks a random member EVERY day by itself,
+                    # nobody runs a command. Random moment from 16:00,
+                    # guaranteed by 21:00 if it has not happened yet.
+                    if hour >= 21 or random.random() < 0.5:
                         await start_quiz(bot, guild)
         except Exception as e:
             bot.log(f"[gogolife] quiz loop error: {e}")
