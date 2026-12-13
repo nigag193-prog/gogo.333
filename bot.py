@@ -563,6 +563,74 @@ class ServerBot(discord.Client):
                 member=after)
         return still_removed
 
+    def _mark_xp_change(self, guild_id, member_id, role_id, kind):
+        """Remember a bot-made XP role change so the guards trust it
+        without an audit lookup (kind: "grant" or "removal")."""
+        marks = getattr(self, f"_xp_role_{kind}s", None)
+        if marks is None:
+            marks = setattr(self, f"_xp_role_{kind}s", {}) or getattr(self, f"_xp_role_{kind}s")
+        marks[(guild_id, member_id, role_id)] = time.time() + 60
+
+    async def _guard_xp_grants(self, before, after, added):
+        """XP roles are earned, not given: a ⭐ Level / ⭐ HR XP role added
+        by hand is taken back, unless the guild owner, an Owner/Founder
+        role holder, or the bot itself gave it. Returns the grants that
+        really happened (blocked ones taken out)."""
+        guild = after.guild
+        protected = [r for r in added if self._is_protected_xp_role(r)]
+        if not protected:
+            return added
+        marked = getattr(self, "_xp_role_grants", {})
+        now = time.time()
+        mine = [r for r in protected
+                if marked.pop((guild.id, after.id, r.id), 0) > now]
+        if mine:
+            protected = [r for r in protected if r not in mine]
+            if not protected:
+                return added
+        await asyncio.sleep(1.5)  # let the audit log catch up
+        entry, readable = await self._audit_entry(
+            guild, discord.AuditLogAction.member_update, after.id)
+        if not readable:
+            if not getattr(self, "_audit_warned", False):
+                self._audit_warned = True
+                self.log("[levels] CANNOT read the audit log in "
+                         f"{guild.name}: give GOGO the View Audit Log permission. "
+                         "XP role guard is paused until then, grants are allowed.")
+            return added
+        executor = entry.user if entry else None
+        allowed = False
+        if executor is not None:
+            if self.user and executor.id == self.user.id:
+                allowed = True
+            elif executor.id == guild.owner_id:
+                allowed = True
+            else:
+                allowed = self._is_founder_or_owner(guild, guild.get_member(executor.id))
+        if allowed:
+            return added
+        still_added = list(added)
+        for role in protected:
+            self._mark_xp_change(guild.id, after.id, role.id, "removal")
+            try:
+                await after.remove_roles(role, reason="GOGO: XP roles are earned, not given")
+            except discord.HTTPException:
+                continue
+            still_added.remove(role)
+            self.log(f"[levels] guard blocked manual grant of {role.name} to {after} "
+                     f"in {guild.name}: executor={executor} "
+                     f"(id={getattr(executor, 'id', None)})")
+            await self.event_log(
+                guild, "mod", "🛡️ Protected role grant blocked",
+                f"{after.mention} does not keep {role.mention}: XP roles are earned "
+                "with XP, only the Owner or a Founder may give them by hand.",
+                0xF39C12,
+                [self._member_field(after), ("Role", role.mention),
+                 ("Given by", executor.mention if executor else "unknown"),
+                 ("Action", "Role removed")],
+                member=after)
+        return still_added
+
     async def on_member_update(self, before, after):
         guild = after.guild
         if guild.id in self.building or self.external(guild, "logs"):
@@ -586,6 +654,7 @@ class ServerBot(discord.Client):
                                      member=after)
         added = [r for r in after.roles if r not in before.roles]
         removed = [r for r in before.roles if r not in after.roles]
+        added = await self._guard_xp_grants(before, after, added)
         removed = await self._guard_xp_roles(before, after, removed)
         if added or removed:
             fields = []
@@ -916,6 +985,7 @@ class ServerBot(discord.Client):
                   if r.name.startswith("⭐ Level ") and r != role]
         try:
             if role is not None and role not in member.roles:
+                self._mark_xp_change(guild.id, member.id, role.id, "grant")
                 await member.add_roles(role, reason="GOGO level reward")
             if others:
                 marked = getattr(self, "_xp_role_removals", None)
@@ -1002,6 +1072,7 @@ class ServerBot(discord.Client):
         if role is None or role in member.roles:
             return False
         try:
+            self._mark_xp_change(guild.id, member.id, role.id, "grant")
             await member.add_roles(role, reason="GOGO: HR XP reward")
         except discord.HTTPException:
             return False
