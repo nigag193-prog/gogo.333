@@ -347,20 +347,27 @@ def _quiz_clear(bot, guild_id):
     _conn(bot).commit()
 
 
-async def start_quiz(bot, guild, member=None):
-    """Pick a member + a random channel, tag him, ask. Returns text or None."""
+async def start_quiz(bot, guild, member=None, force=False):
+    """Pick a member + a random voice-channel chat, tag him, ask.
+    Returns (text, None) or (None, reason). force replaces a running quiz
+    (manual /gogo-quiz test); the daily auto quiz never forces."""
     row = _quiz_row(bot, guild.id)
     if row:
-        if time.time() - (row[5] or 0) <= QUIZ_TIMEOUT:
-            return None
-        _quiz_clear(bot, guild.id)   # ignored question: never block the next one
+        if time.time() - (row[5] or 0) <= QUIZ_TIMEOUT and not force:
+            return None, "already"
+        _quiz_clear(bot, guild.id)   # ignored/old question: never block the next
     # adam: questions go ONLY in voice-channel chats, never text channels
+    def usable(c):
+        return ("afk" not in c.name.casefold()
+                and not any(w in c.name.casefold() for w in EXCLUDE_CHANNEL_WORDS))
     channels = [c for c in guild.voice_channels
-                if c.permissions_for(guild.me).send_messages
-                and "afk" not in c.name.casefold()
-                and not any(w in c.name.casefold() for w in EXCLUDE_CHANNEL_WORDS)]
+                if usable(c) and c.permissions_for(guild.me).send_messages]
     if not channels:
-        return None
+        # permission check can lie for voice chats: try sending anyway
+        channels = [c for c in guild.voice_channels if usable(c)]
+    if not channels:
+        bot.log(f"[gogolife] quiz: no usable voice channel in {guild.name}")
+        return None, "no_channel"
     if member is None:
         rows = _conn(bot).execute(
             "SELECT user FROM gogo_bonds WHERE guild=? ORDER BY interactions DESC"
@@ -370,7 +377,7 @@ async def start_quiz(bot, guild, member=None):
         if not candidates:
             candidates = [m for m in guild.members if not m.bot]
         if not candidates:
-            return None
+            return None, "no_member"
         member = random.choice(candidates)
     channel = random.choice(channels)
     # instant: question from the bank, no AI call (adam: GOGO was too slow)
@@ -381,10 +388,18 @@ async def start_quiz(bot, guild, member=None):
     intro = _pick_line(guild.id, "intro", INTRO_LINES, who=member.display_name)
     text = (f"{member.mention} {intro}\n"
             f"❓ **{question}**\nJawb hna, ana kay-tsannak 👀")
-    try:
-        await channel.send(text)
-    except discord.HTTPException:
-        return None
+    # try the chosen voice chat, then the others, before giving up
+    sent = False
+    for candidate in [channel] + [c for c in channels if c is not channel]:
+        try:
+            await candidate.send(text)
+            channel, sent = candidate, True
+            break
+        except discord.HTTPException as e:
+            bot.log(f"[gogolife] quiz: cannot write in voice chat "
+                    f"{candidate.name}: {e}")
+    if not sent:
+        return None, "cannot_write"
     conn = _conn(bot)
     conn.execute("INSERT OR REPLACE INTO gogo_quiz VALUES(?,?,?,?,?,0,?)",
                  (guild.id, member.id, channel.id, question,
@@ -392,7 +407,7 @@ async def start_quiz(bot, guild, member=None):
     conn.execute("INSERT OR REPLACE INTO gogo_quiz_day VALUES(?,?)",
                  (guild.id, datetime.date.today().isoformat()))
     conn.commit()
-    return text
+    return text, None
 
 
 async def on_message(bot, message):
@@ -496,12 +511,15 @@ def register(bot):
     @app_commands.checks.has_permissions(manage_guild=True)
     async def gogo_quiz(interaction: discord.Interaction, member: discord.Member = None):
         await interaction.response.defer(ephemeral=True)
-        text = await start_quiz(bot, interaction.guild, member)
+        text, reason = await start_quiz(bot, interaction.guild, member, force=True)
         if text:
             await interaction.followup.send(
-                "🎤 Safya, GOGO sawwal w ghadi y-b9a yl3ab lih 3la 3a9lo 7ta y-jawb 😏",
-                ephemeral=True)
+                "🎤 Safya, GOGO sawwal f chat dyal voice channel w ghadi y-b9a "
+                "yl3ab lih 3la 3a9lo 7ta y-jawb 😏", ephemeral=True)
         else:
-            await interaction.followup.send(
-                "⚠️ Kayn deja sou2al khdam, wla ma l9itch channel/member. Tsanna y-sali.",
-                ephemeral=True)
+            why = {"no_channel": "ma l9itch voice channel mnasab (AFK/owner ma kay-tsta3mloch).",
+                   "cannot_write": "GOGO ma 9darch y-ktb f chat dyal voice channels — "
+                                   "3tih permission Send Messages fihom.",
+                   "no_member": "ma l9itch member n-sawlo."}.get(
+                       reason, "ma 9darch y-bda sou2al daba.")
+            await interaction.followup.send(f"⚠️ {why}", ephemeral=True)
