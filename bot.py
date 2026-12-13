@@ -239,6 +239,11 @@ class ServerBot(discord.Client):
 
     async def on_raw_reaction_add(self, payload):
         await extras.on_reaction(self, payload)
+        try:
+            import brain
+            await brain.on_reaction(self, payload)
+        except Exception:
+            pass
 
     def gcfg(self, guild):
         return self.config.get(str(guild.id), {})
@@ -856,6 +861,11 @@ class ServerBot(discord.Client):
         try:
             import gogolife
             await gogolife.on_message(self, message)
+        except Exception:
+            pass
+        try:
+            import brain
+            await brain.on_message(self, message)
         except Exception:
             pass
         if await rolesys.anti_insult(self, message):

@@ -40,7 +40,8 @@ TOPICS = {
                  ("/levelup-setup #channel", "🛡️ Manage Server", "Where level-up cards (picture + new level) are posted. Run without a channel to turn them off."),
                  ("/gogo-mood", E, "GOGO has a mood, energy, best friends and enemies. Be nice to it and it remembers; insult it and it remembers too."),
                  ("/gogo-member-setup #channel", "🛡️ Manage Server", "Where GOGO comments on server events by itself, like a real member. Run without a channel to turn it off."),
-                 ("/gogo-quiz [member]", "🛡️ Manage Server", "GOGO tags a member in a random voice channel's chat with a surprise question and plays with his mind until he answers. Also happens by itself once a day.")]),
+                 ("/gogo-quiz [member]", "🛡️ Manage Server", "GOGO tags a member in a random voice channel's chat with a surprise question and plays with his mind until he answers. Also happens by itself once a day."),
+                 ("/brain [member] · /brain-server · /brain-predict", E, "GOGO learns the whole server: friends, enemies, duos, groups, peak hours, style, twins, mood, and predictions it checks later for accuracy.")]),
     "roles": ("🎭", "Self-service roles",
               "Members choose their own roles from a menu. GOGO only offers roles that are safe: it never hands out administrator-like "
               "roles or roles above its own, and it re-checks every click.",
