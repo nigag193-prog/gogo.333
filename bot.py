@@ -868,6 +868,11 @@ class ServerBot(discord.Client):
             await brain.on_message(self, message)
         except Exception:
             pass
+        try:
+            import servermemory
+            await servermemory.on_message(self, message)
+        except Exception:
+            pass
         if await rolesys.anti_insult(self, message):
             return
         if await self.check_antispam(message):

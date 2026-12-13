@@ -277,6 +277,12 @@ async def comment(bot, guild, kind, member):
             text = random.choice(_FALLBACKS.get(kind, _FALLBACKS["join"])).format(
                 who=member.display_name)
         await channel.send(text, allowed_mentions=discord.AllowedMentions.none())
+        try:
+            import servermemory
+            servermemory.remember(bot, guild.id, kind, member.id,
+                                  f"{member.display_name}: {text}")
+        except Exception:
+            pass
         if kind in ("levelup", "hrxp"):
             set_mood(bot, guild.id, "proud")
     except Exception as e:
