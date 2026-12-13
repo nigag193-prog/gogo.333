@@ -188,6 +188,24 @@ def register(bot):
             bot.log(f"[invites] join tracking failed ({type(e).__name__}: {e})")
         await original_on_join(member)
 
+    async def refresh_leaderboard(guild):
+        """Edit the saved leaderboard message in place with fresh numbers
+        (adam: it must update by itself when someone invites, like the
+        dashboard)."""
+        try:
+            saved = _cfg(bot, guild.id).get("leaderboard_message") or {}
+            channel = guild.get_channel(saved.get("channel_id") or 0)
+            if channel is None or not saved.get("id"):
+                return
+            msg = await channel.fetch_message(saved["id"])
+            rows = _leaderboard(bot, guild.id, limit=10)
+            gif = await _leaderboard_image(bot, guild, rows)
+            await msg.edit(attachments=[discord.File(
+                io.BytesIO(gif), filename="top-inviters.gif")])
+            bot.log(f"[invites] leaderboard auto-updated in {guild.name}")
+        except Exception as e:
+            bot.log(f"[invites] leaderboard refresh failed: {e}")
+
     async def _track_join(member):
         guild = member.guild
         before = cache.get(guild.id)
@@ -202,6 +220,7 @@ def register(bot):
             "INSERT INTO invite_joins(guild, user, inviter, code, ts, left) VALUES(?,?,?,?,?,0)",
             (guild.id, member.id, inviter_id, code, time.time()))
         bot.db.conn.commit()
+        await refresh_leaderboard(guild)
         chan_id = _cfg(bot, guild.id).get("channel_id")
         chan = guild.get_channel(chan_id) if chan_id else None
         if chan is None or member.bot:
@@ -237,6 +256,7 @@ def register(bot):
             bot.db.conn.commit()
         except Exception:
             pass
+        await refresh_leaderboard(member.guild)
         await original_on_remove(member)
 
     bot.on_ready = on_ready
