@@ -713,6 +713,11 @@ class ServerBot(discord.Client):
         return None
 
     async def on_voice_state_update(self, member, before, after):
+        try:
+            import gogolife
+            await gogolife.on_voice(self, member, before, after)
+        except Exception:
+            pass
         if before.channel != after.channel:
             await assistant.on_voice(self, member, before, after)
         if not member.bot:
@@ -846,6 +851,11 @@ class ServerBot(discord.Client):
         try:
             import gogomember
             await gogomember.on_message(self, message)
+        except Exception:
+            pass
+        try:
+            import gogolife
+            await gogolife.on_message(self, message)
         except Exception:
             pass
         if await rolesys.anti_insult(self, message):
@@ -1110,6 +1120,11 @@ class ServerBot(discord.Client):
              ("Total XP", str(xp)), ("Voice minutes", str(voice_minutes)),
              ("Reason", reason), ("Role", role.mention)],
             member=member)
+        try:
+            import gogomember
+            asyncio.create_task(gogomember.comment(self, guild, "hrxp", member))
+        except Exception:
+            pass
         return True
 
     async def _on_level_up(self, guild, member, level, xp, announce_channel=None):

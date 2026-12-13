@@ -34,7 +34,21 @@ NICE = ("choukran", "shoukran", "merci", "thank", "sahha", "sa7a", "zwin", "a7sa
         "wa3er", "w3er", "mzyan", "bravo", "gg gogo", "good bot")
 MAX_COMMENTS_DAY = 8
 COMMENT_GAP = 45 * 60          # seconds between two self comments
+BUMP_GAP = 10 * 60             # bond moves at most once per member per 10 min
 _last_react = {}               # (guild, user) -> ts, emoji reaction cooldown
+_last_bump = {}                # (guild, user) -> ts, bond anti-farm cooldown
+
+
+def _is_loyal(guild, user):
+    """The owner GOGO is always loyal to: guild owner OR an Owner-role
+    holder (adam may hold the role without being the guild-owner account,
+    same distinction the XP-role guard had to learn)."""
+    if user is None or guild is None:
+        return False
+    if user.id == guild.owner_id:
+        return True
+    return any("owner" in r.name.casefold()
+               for r in getattr(user, "roles", []) or [])
 
 
 def init_tables(conn):
@@ -143,7 +157,7 @@ def persona_line(bot, guild, user):
     try:
         mood, energy = state(bot, guild.id)
         affinity, interactions = bond(bot, guild.id, user.id)
-        if user.id == guild.owner_id:
+        if _is_loyal(guild, user):
             affinity = 100.0
         emoji, style = MOODS.get(mood, MOODS["chill"])
         return (
@@ -168,6 +182,13 @@ async def on_message(bot, message):
         if not mentioned:
             return
         guild_id, user_id = message.guild.id, message.author.id
+        # anti-farm: spamming "choukran gogo" (or insults) moves the bond
+        # at most once per 10 minutes per member
+        if time.time() - _last_bump.get((guild_id, user_id), 0) < BUMP_GAP:
+            return
+        _last_bump[(guild_id, user_id)] = time.time()
+        if any(w in text for w in INSULTS) and _is_loyal(message.guild, message.author):
+            return  # GOGO stays loyal to the owner, whatever he says
         if any(w in text for w in INSULTS):
             affinity = _bump(bot, guild_id, user_id, -6)
             if affinity < -15:
@@ -227,8 +248,15 @@ async def comment(bot, guild, kind, member):
             return
         if random.random() < 0.4:
             return  # GOGO does not comment on everything, like a real member
+        # claim the slot before generating, so two events at once
+        # (level-up + HR XP) cannot both comment
+        conn.execute("UPDATE gogo_state SET comments_today=?, day=?, last_comment=?"
+                     " WHERE guild=?", (count + 1, today, now, guild.id))
+        conn.commit()
         mood, energy = state(bot, guild.id)
         affinity, _ = bond(bot, guild.id, member.id)
+        if _is_loyal(guild, member):
+            affinity = 100.0
         text = None
         if getattr(bot, "ai_key", None):
             try:
@@ -249,9 +277,6 @@ async def comment(bot, guild, kind, member):
             text = random.choice(_FALLBACKS.get(kind, _FALLBACKS["join"])).format(
                 who=member.display_name)
         await channel.send(text, allowed_mentions=discord.AllowedMentions.none())
-        conn.execute("UPDATE gogo_state SET comments_today=?, day=?, last_comment=?"
-                     " WHERE guild=?", (count + 1, today, now, guild.id))
-        conn.commit()
         if kind in ("levelup", "hrxp"):
             set_mood(bot, guild.id, "proud")
     except Exception as e:
@@ -281,7 +306,7 @@ def register(bot):
             return "\n".join(out) or "—"
 
         affinity, interactions = bond(bot, guild.id, interaction.user.id)
-        if interaction.user.id == guild.owner_id:
+        if _is_loyal(guild, interaction.user):
             affinity = 100.0
         bar = "█" * round(energy / 10) + "░" * (10 - round(energy / 10))
         emb = discord.Embed(

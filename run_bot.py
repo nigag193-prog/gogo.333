@@ -719,7 +719,8 @@ def main():
                            ("serverstats", "/stats-setup counters, /stats-panel #channel dashboard"),
                            ("profile", "/profile card, /levelup-setup #channel level-up cards"),
                            ("ownertools", "/removeallroles (owner only), /voicelock, /shutup, /unshutup"),
-                           ("gogomember", "/gogo-mood, /gogo-member-setup #channel (GOGO has a mood, friends and enemies)")):
+                           ("gogomember", "/gogo-mood, /gogo-member-setup #channel (GOGO has a mood, friends and enemies)"),
+                           ("gogolife", "Voice Ghost, anniversaries, daily question (/gogo-quiz)")):
         try:
             __import__(mod_name).register(bot)
             print(f"[{mod_name}] ready: {hint}")

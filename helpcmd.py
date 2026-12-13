@@ -39,7 +39,8 @@ TOPICS = {
                  ("/profile [member]", E, "Professional profile card with picture: level, XP progress, rank, coins, invites and voice time."),
                  ("/levelup-setup #channel", "🛡️ Manage Server", "Where level-up cards (picture + new level) are posted. Run without a channel to turn them off."),
                  ("/gogo-mood", E, "GOGO has a mood, energy, best friends and enemies. Be nice to it and it remembers; insult it and it remembers too."),
-                 ("/gogo-member-setup #channel", "🛡️ Manage Server", "Where GOGO comments on server events by itself, like a real member. Run without a channel to turn it off.")]),
+                 ("/gogo-member-setup #channel", "🛡️ Manage Server", "Where GOGO comments on server events by itself, like a real member. Run without a channel to turn it off."),
+                 ("/gogo-quiz [member]", "🛡️ Manage Server", "GOGO tags a member in a random channel with a surprise question and plays with his mind until he answers. Also happens by itself once a day.")]),
     "roles": ("🎭", "Self-service roles",
               "Members choose their own roles from a menu. GOGO only offers roles that are safe: it never hands out administrator-like "
               "roles or roles above its own, and it re-checks every click.",
