@@ -127,7 +127,7 @@ def _save_gif(frames, duration=90):
     return buf.getvalue()
 
 
-async def _avatar(member, size=160):
+async def _avatar(member, size=128):
     if member is None:
         return None
     try:
@@ -142,7 +142,7 @@ async def dashboard_gif(bot, guild, nums, newest, inviter, inv_total):
     icon_png = None
     if guild.icon is not None:
         try:
-            icon_png = await guild.icon.with_size(160).read()
+            icon_png = await guild.icon.with_size(128).read()
         except Exception:
             icon_png = None
     newest_png = await _avatar(newest)
@@ -207,102 +207,88 @@ async def dashboard_gif(bot, guild, nums, newest, inviter, inv_total):
 
 
 async def podium_gif(bot, guild, rows, invited=None):
-    """103: top inviters on an animated 3D podium + the rest as a list.
-    Under every inviter, the members he invited show with their Discord
-    pictures. rows: [(uid, total, joined, left, bonus), ...]
+    """Invite leaderboard, vertical (adam: b tol, kolhom y-bano): every
+    inviter in a tall row with a BIG Discord picture, top inviter first
+    and gold, and under him the members he invited with their pictures
+    and names. Animated shine, wave names, confetti.
+    rows: [(uid, total, joined, left, bonus), ...]
     invited: {inviter_uid: [invited_uid, ...]}"""
     invited = invited or {}
-    W, H = 1000, 860
-    top3 = rows[:3]
-    rest = rows[3:8]
-    avatars = []
-    for uid, *_ in top3:
-        avatars.append(await _avatar(guild.get_member(uid)))
-    invited_avatars = {}
+    rows = rows[:8]
+    W = 1050
+    row_h = 168
+    H = 170 + row_h * max(1, len(rows)) + 40
+    avatars = {}
+    for uid, *_ in rows:
+        avatars[uid] = await _avatar(guild.get_member(uid), size=128)
+    invited_data = {}
     for inviter_uid, member_ids in invited.items():
         pics = []
-        for mid in member_ids[:7]:
-            pics.append((mid, await _avatar(guild.get_member(mid), size=64)))
-        invited_avatars[inviter_uid] = pics
+        for mid in member_ids[:8]:
+            member = guild.get_member(mid)
+            pics.append((mid, member.display_name[:12] if member else str(mid),
+                         await _avatar(member, size=64)))
+        invited_data[inviter_uid] = pics
+    medals = [GOLD, (200, 205, 220), (220, 150, 90)]
     frames = []
-    # podium geometry: (x centre, height, colour, label)
-    spots = [(500, 240, GOLD, "#1"), (270, 170, (200, 205, 220), "#2"),
-             (730, 130, (220, 150, 90), "#3")]
-    order = [0, 1, 2]  # rows index per spot: 1st centre, 2nd left, 3rd right
     for f in range(FRAMES):
         phase = f / FRAMES
         img = _gradient(W, H, phase)
         d = ImageDraw.Draw(img, "RGBA")
         d.rectangle((0, 0, W, 8), fill=GOLD)
-        _confetti(d, W, H, phase, seed=23, count=90)
-        _shine_text(img, (48, 36), "TOP INVITERS", _font(48), phase)
-        d.text((50, 96), f"{guild.name}  •  who brings the most members",
-               font=_font(23, False), fill=GREY)
-        base_y = 540
-        for spot_i, (cx, height, colour, label) in enumerate(spots):
-            row_i = order[spot_i]
-            # 3D podium block: front + top + side faces
-            bw = 190
-            rise = min(1.0, phase * 2.5 - spot_i * 0.15)
-            rise = max(0.05, rise)
-            top_y = base_y - int(height * rise)
-            d.polygon([(cx - bw // 2, top_y), (cx - bw // 2 + 26, top_y - 22),
-                       (cx + bw // 2 + 26, top_y - 22), (cx + bw // 2, top_y)],
-                      fill=tuple(min(255, c + 45) for c in colour))
-            d.polygon([(cx + bw // 2, top_y), (cx + bw // 2 + 26, top_y - 22),
-                       (cx + bw // 2 + 26, base_y - 22), (cx + bw // 2, base_y)],
-                      fill=tuple(max(0, c - 55) for c in colour))
-            d.rectangle((cx - bw // 2, top_y, cx + bw // 2, base_y), fill=colour)
-            d.text((cx - 22, top_y + 26), label, font=_font(44), fill=(30, 24, 10))
-            if row_i < len(top3):
-                uid, total, joined, left, bonus = top3[row_i]
-                member = guild.get_member(uid)
-                name = member.display_name[:16] if member else f"User {uid}"
-                bob = int(math.sin(phase * math.pi * 2 + spot_i * 1.7) * 7)
-                size = 118 if row_i == 0 else 96
-                av = _circle(avatars[row_i], size, ring=colour, ring_width=5)
-                img.paste(av, (cx - size // 2, top_y - 30 - size + bob), av)
-                if row_i == 0:
-                    d.text((cx - 16, top_y - 78 - size + bob), "★", font=_font(44), fill=GOLD)
-                _wave_text(img, (cx - d.textlength(name, font=_font(30)) / 2,
-                                 base_y + 14), name, _font(30),
-                           phase + spot_i * 0.25, colour=WHITE)
-                label2 = f"{total} invites"
-                d.text((cx - d.textlength(label2, font=_font(24)) / 2, base_y + 52),
-                       label2, font=_font(24), fill=GOLD)
-                # the invited members, with their Discord pictures
-                pics = invited_avatars.get(uid, [])
-                if pics:
-                    size2, gap2 = 44, 8
-                    total_w = len(pics) * size2 + (len(pics) - 1) * gap2
-                    start_x = cx - total_w / 2
-                    for k, (mid, png) in enumerate(pics):
-                        bob2 = int(math.sin(phase * math.pi * 2 + k * 0.9) * 3)
-                        pic = _circle(png, size2, ring=WHITE, ring_width=2)
-                        img.paste(pic, (int(start_x + k * (size2 + gap2)),
-                                        base_y + 92 + bob2), pic)
-                    extra = len(invited.get(uid, [])) - len(pics)
-                    if extra > 0:
-                        d.text((cx + total_w / 2 + 8, base_y + 102),
-                               f"+{extra}", font=_font(22), fill=GREY)
-        # rest of the leaderboard under the podium, invited pictures too
-        y = base_y + 160
-        for i, (uid, total, joined, left, bonus) in enumerate(rest):
+        _confetti(d, W, H, phase, seed=23, count=60)
+        _shine_text(img, (48, 34), "TOP INVITERS", _font(50), phase)
+        d.text((50, 98), f"{guild.name}  •  li invita aktar howa l-awwal",
+               font=_font(24, False), fill=GREY)
+        if not rows:
+            d.text((48, 190), "Ba9i ta wahed ma invita. Share invite link dyalek!",
+                   font=_font(28, False), fill=GREY)
+        for i, (uid, total, joined, left, bonus) in enumerate(rows):
+            y = 150 + i * row_h
             member = guild.get_member(uid)
-            name = member.display_name[:24] if member else f"User {uid}"
-            d.text((70, y), f"#{i + 4}  {name}", font=_font(24), fill=GREY)
-            pics = invited_avatars.get(uid, [])
-            px = 70 + d.textlength(f"#{i + 4}  {name}", font=_font(24)) + 18
-            for mid, png in pics[:5]:
-                pic = _circle(png, 34, ring=GREY, ring_width=2)
-                img.paste(pic, (int(px), y - 4), pic)
-                px += 42
+            name = member.display_name[:22] if member else f"User {uid}"
+            colour = medals[i] if i < 3 else (70, 62, 104)
+            # 3D card: shadow + face + gold edge for #1
+            d.rounded_rectangle((42, y + 8, W - 36, y + row_h - 8),
+                                radius=22, fill=(0, 0, 0, 120))
+            d.rounded_rectangle((36, y, W - 42, y + row_h - 16), radius=22,
+                                fill=CARD + (238,), outline=colour,
+                                width=4 if i == 0 else 2)
+            d.text((62, y + 44), f"#{i + 1}", font=_font(46),
+                   fill=colour if i < 3 else GREY)
+            bob = int(math.sin(phase * math.pi * 2 + i * 1.3) * 5)
+            av = _circle(avatars.get(uid), 104, ring=colour, ring_width=5)
+            img.paste(av, (150, y + 22 + bob), av)
+            if i == 0:
+                d.text((186, y - 6 + bob), "★", font=_font(40), fill=GOLD)
+            _wave_text(img, (282, y + 24), name, _font(40), phase + i * 0.2,
+                       colour=GOLD if i == 0 else WHITE)
             label = f"{total} invites"
-            d.text((W - 70 - d.textlength(label, font=_font(24)), y),
-                   label, font=_font(24), fill=GREY)
-            y += 44
-            if y > H - 30:
-                break
+            d.text((284, y + 78), label, font=_font(30), fill=GOLD)
+            d.text((284 + d.textlength(label, font=_font(30)) + 18, y + 84),
+                   f"{joined} joined · {left} left"
+                   + (f" · +{bonus} bonus" if bonus else ""),
+                   font=_font(21, False), fill=GREY)
+            # invited members: big pictures + names, all of them
+            pics = invited_data.get(uid, [])
+            if pics:
+                px = 284
+                for k, (mid, mname, png) in enumerate(pics):
+                    bob2 = int(math.sin(phase * math.pi * 2 + k * 0.9 + i) * 3)
+                    pic = _circle(png, 52, ring=WHITE, ring_width=2)
+                    img.paste(pic, (px, y + 104 + bob2), pic)
+                    tw = d.textlength(mname, font=_font(16, False))
+                    d.text((px + 26 - tw / 2, y + 132 + bob2), mname,
+                           font=_font(16, False), fill=GREY)
+                    px += 88
+                    if px > W - 150:
+                        break
+                extra = len(invited.get(uid, [])) - len(pics)
+                if extra > 0:
+                    d.text((px, y + 116), f"+{extra}", font=_font(24), fill=GREY)
+            else:
+                d.text((284, y + 112), "invites bonus ghir", font=_font(19, False),
+                       fill=GREY)
         frames.append(img.convert("P", palette=Image.ADAPTIVE, colors=128))
     return _save_gif(frames)
 
@@ -331,7 +317,7 @@ async def banner_image(bot, guild):
     icon_png = None
     if guild.icon is not None:
         try:
-            icon_png = await guild.icon.with_size(200).read()
+            icon_png = await guild.icon.with_size(256).read()
         except Exception:
             icon_png = None
     for f in range(12):

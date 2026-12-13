@@ -779,6 +779,13 @@ class ServerBot(discord.Client):
         return ids
 
     async def on_message_delete(self, message):
+        # leaderboard protection runs even though it is the bot's message
+        protect = getattr(self, "invites_protect_delete", None)
+        if protect is not None:
+            try:
+                await protect(message)
+            except Exception:
+                pass
         if not message.guild or message.author.bot:
             return
         if message.channel.id in self._log_channel_ids(message.guild):

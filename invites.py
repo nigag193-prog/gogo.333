@@ -273,6 +273,51 @@ def register(bot):
         embed.set_footer(text="HERMANOS COMMUNITY • GOGO.333")
         await interaction.response.send_message(embed=embed)
 
+    async def protect_delete(message):
+        """Nobody deletes the leaderboard except the owner (adam): if it
+        is deleted by anyone else, GOGO reposts it at once."""
+        try:
+            if not message.guild:
+                return
+            cfg = _cfg(bot, message.guild.id)
+            saved = cfg.get("leaderboard_message") or {}
+            if saved.get("id") != message.id:
+                return
+            # who deleted it? audit log, fresh entry only
+            executor = None
+            try:
+                async for entry in message.guild.audit_logs(
+                        limit=5, action=discord.AuditLogAction.message_delete):
+                    if entry.target and entry.target.id == bot.user.id:
+                        executor = entry.user
+                        break
+            except discord.HTTPException:
+                pass
+            guild = message.guild
+            is_owner = executor is not None and (
+                executor.id == guild.owner_id or any(
+                    "owner" in r.name.casefold()
+                    for r in getattr(guild.get_member(executor.id), "roles", [])))
+            if is_owner:
+                cfg.pop("leaderboard_message", None)
+                bot.persist()
+                return
+            rows = _leaderboard(bot, guild.id, limit=10)
+            gif = await _leaderboard_image(bot, guild, rows)
+            channel = guild.get_channel(saved.get("channel_id") or 0) \
+                or message.channel
+            msg = await channel.send(
+                "🛡️ Leaderboard ma kay-tmsa7ch ghir b iden l-owner. "
+                "Rja3to likom:",
+                file=discord.File(io.BytesIO(gif), filename="top-inviters.gif"))
+            cfg["leaderboard_message"] = {"id": msg.id, "channel_id": channel.id}
+            bot.persist()
+            bot.log(f"[invites] leaderboard deleted by {executor}, reposted")
+        except Exception as e:
+            bot.log(f"[invites] protect_delete error: {e}")
+
+    bot.invites_protect_delete = protect_delete
+
     @bot.tree.command(name="invite-leaderboard",
                       description="Top 10 inviters of the server (image card with avatars)")
     @app_commands.guild_only()
@@ -280,8 +325,13 @@ def register(bot):
         await interaction.response.defer()
         rows = _leaderboard(bot, interaction.guild.id, limit=10)
         png = await _leaderboard_image(bot, interaction.guild, rows)
-        await interaction.followup.send(
-            file=discord.File(io.BytesIO(png), filename="top-inviters.gif"))
+        msg = await interaction.followup.send(
+            file=discord.File(io.BytesIO(png), filename="top-inviters.gif"),
+            wait=True)
+        cfg = _cfg(bot, interaction.guild.id)
+        cfg["leaderboard_message"] = {"id": msg.id,
+                                      "channel_id": interaction.channel.id}
+        bot.persist()
 
     @bot.tree.command(name="invites-setup",
                       description="Admin: channel where new-member invite announcements are posted")
