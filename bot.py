@@ -421,6 +421,11 @@ class ServerBot(discord.Client):
                     pass
                 # (static banner removed: welcomecard.py sends the animated
                 #  personalized GIF right after this message)
+        try:
+            import gogomember
+            asyncio.create_task(gogomember.comment(self, guild, "join", member))
+        except Exception:
+            pass
         await self.event_log(
             guild, "members", "📥 Member joined",
             f"{member.mention} joined **{guild.name}**.", 0x2ECC71,
@@ -838,6 +843,11 @@ class ServerBot(discord.Client):
         if message.author.bot or not message.guild:
             return
         await assistant.on_message(self, message)
+        try:
+            import gogomember
+            await gogomember.on_message(self, message)
+        except Exception:
+            pass
         if await rolesys.anti_insult(self, message):
             return
         if await self.check_antispam(message):
@@ -1131,6 +1141,11 @@ class ServerBot(discord.Client):
         ladder_level = min(level, LEVEL_LADDER_MAX)
         if ladder_level >= 1:
             await self._sync_ladder_role(guild, member, ladder_level)
+        try:
+            import gogomember
+            asyncio.create_task(gogomember.comment(self, guild, "levelup", member))
+        except Exception:
+            pass
         emb = discord.Embed(
             title=f"🎉 You reached Level {level}!",
             description=(f"Mabrouk {member.mention}! You reached **Level {level}** in "

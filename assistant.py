@@ -357,6 +357,11 @@ async def on_message(bot, message):
                 system = SYSTEM_TMPL.format(
                     server=message.guild.name, catch=CATCH, context=context,
                     giveable=", ".join(r.name for r in giveable) or "(none)")
+                try:
+                    import gogomember
+                    system += gogomember.persona_line(bot, message.guild, message.author)
+                except Exception:
+                    pass
                 raw = await asyncio.to_thread(_gemini, bot.ai_key, system, question, True)
                 answer, give_name = _parse_reply(raw)
                 if not answer:
