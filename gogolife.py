@@ -8,8 +8,9 @@
 62 Anniversaries: GOGO remembers the day each member joined (and the day
    he earned HR XP) and celebrates it by itself with a message and a
    coin gift. Milestones too: 30 / 100 / 365 days in the server.
-65 Daily question: once a day GOGO picks a random member, tags him in a
-   RANDOM channel (any channel, not always the same one) and asks him a
+65 Daily question: once a day GOGO picks a random member, tags him in the
+   chat of a RANDOM VOICE channel (adam: questions only in voice-channel
+   chats) and asks him a
    question. Then it plays with his mind until he answers: hints, teasing,
    persuasion. If he insults GOGO, GOGO roasts him back ("mkalkh, ma3rftich
    l-jawab w khtarti tsabni?") and keeps pushing. When he finally answers,
@@ -19,6 +20,7 @@
 import asyncio
 import datetime
 import random
+import re
 import time
 
 import discord
@@ -198,6 +200,14 @@ async def _ghost_loop(bot):
     while not bot.is_closed():
         try:
             now = time.time()
+            # Seed members already muted in voice (e.g. after a restart):
+            # on_voice only fires on a change, so without this their
+            # 90 minutes would never start counting.
+            for guild in bot.guilds:
+                for vc in guild.voice_channels:
+                    for m in vc.members:
+                        if not m.bot and m.voice and (m.voice.self_mute or m.voice.self_deaf):
+                            _ghost_since.setdefault((guild.id, m.id), now)
             for (guild_id, user_id), since in list(_ghost_since.items()):
                 if now - since < GHOST_AFTER or (guild_id, user_id) in _ghosts:
                     continue
@@ -316,10 +326,15 @@ def _quiz_clear(bot, guild_id):
 
 async def start_quiz(bot, guild, member=None):
     """Pick a member + a random channel, tag him, ask. Returns text or None."""
-    if _quiz_row(bot, guild.id):
-        return None
-    channels = [c for c in guild.text_channels
+    row = _quiz_row(bot, guild.id)
+    if row:
+        if time.time() - (row[5] or 0) <= QUIZ_TIMEOUT:
+            return None
+        _quiz_clear(bot, guild.id)   # ignored question: never block the next one
+    # adam: questions go ONLY in voice-channel chats, never text channels
+    channels = [c for c in guild.voice_channels
                 if c.permissions_for(guild.me).send_messages
+                and "afk" not in c.name.casefold()
                 and not any(w in c.name.casefold() for w in EXCLUDE_CHANNEL_WORDS)]
     if not channels:
         return None
@@ -404,7 +419,10 @@ async def on_message(bot, message):
             await message.reply(line)
             return
         accepted = [a for a in answers.split("\n") if a]
-        correct = any(a in text for a in accepted)
+        # Whole-word match: plain substring would call "ma3rftch" a correct
+        # answer to "ch7al men 9alb 3and l-octopus?" (answer "3").
+        correct = any(re.search(r"(?<!\w)" + re.escape(a) + r"(?!\w)", text)
+                      for a in accepted)
         if not correct and getattr(bot, "ai_key", None):
             verdict = await _ai_line(
                 bot, "Judge a quiz answer. Reply ONLY 'yes' if the answer is "
