@@ -472,11 +472,25 @@ async def _quiz_loop(bot):
         await asyncio.sleep(1800)
 
 
+_loops_started = False
+
+
 def register(bot):
     init_tables(bot.db.conn)
-    asyncio.create_task(_ghost_loop(bot))
-    asyncio.create_task(_anniversary_loop(bot))
-    asyncio.create_task(_quiz_loop(bot))
+    # register() runs before bot.run(): no event loop yet, so the loops
+    # start on the first on_ready, like freegames/deals do.
+    original_on_ready = bot.on_ready
+
+    async def on_ready():
+        global _loops_started
+        await original_on_ready()
+        if not _loops_started:
+            _loops_started = True
+            asyncio.create_task(_ghost_loop(bot))
+            asyncio.create_task(_anniversary_loop(bot))
+            asyncio.create_task(_quiz_loop(bot))
+
+    bot.on_ready = on_ready
 
     @bot.tree.command(name="gogo-quiz",
                       description="GOGO asks a random member a surprise question now (Manage Server)")
