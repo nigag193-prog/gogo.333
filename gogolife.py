@@ -19,6 +19,7 @@
 """
 import asyncio
 import datetime
+import os
 import random
 import re
 import time
@@ -34,6 +35,17 @@ QUIZ_REWARD = 300
 ANNIVERSARY_GIFT = 500
 EXCLUDE_CHANNEL_WORDS = ("log", "mod", "staff", "ticket", "admin", "owner",
                          "welcome", "rules", "announce", "stats", "verify")
+
+def _now():
+    """Owner's timezone (TIMEZONE env, like automation.py), not the host's:
+    the host clock can be hours off, which would move the daily quiz."""
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime.datetime.now(
+            ZoneInfo(os.getenv("TIMEZONE", "Africa/Casablanca")))
+    except Exception:
+        return datetime.datetime.now()
+
 
 _ghost_since = {}              # (guild, user) -> ts muted since
 _ghosts = set()                # (guild, user) currently ghost
@@ -112,6 +124,19 @@ ROAST_LINES = [
     "Ana ma kan-tz3afch, ana kan-tsanna l-jawab ghir 😌",
     "Roast dyalek da3if, b7al jawabek li ma jaach 😂 Yallah jawb",
 ]
+PROXY_LINES = [
+    "{who} sf, tatsift li wahd akhr y-jawb blastk? 😂😂 Jawb b rask a sahbi",
+    "Hahaha {who} jayb sahbo y-jawb blastou 🤣 Sou2al lik nta, machi lih",
+    "{who} rak kat-ghach daba? 😏 Jawb nta, ana kay-tsannak nta",
+    "Wa {who}, sahbek jawb blastk... khayf t-jawb b rask? 😂",
+    "{who} ma 9darch y-jawb bo7do, jayb l-mosa3ada 🤣 Yallah nta daba",
+    "Sou2al dyal {who} w jawab ja men wahed akhr 😂 {who} fin rak?",
+]
+PROXY_CORRECT_LINES = [
+    "{who} sahbek 3raf l-jawab w nta la? 😂😂 Jawb b rask daba, rak 3arfo",
+    "Jawab sahih walakin machi dyalek a {who} 🤣 Goulo nta b fomek",
+]
+_last_proxy = {}               # (guild, other_user) -> ts, anti-spam
 PERSUADE_LINES = [
     "9rib a {who}... fakar chwia akhor, rak 9ader 3liha 💪",
     "La la, machi hadak 😂 Jarreb marra akhra, ghadi t-jibha",
@@ -138,6 +163,11 @@ def init_tables(conn):
                  "guild INTEGER, user INTEGER, kind TEXT, year INTEGER,"
                  " PRIMARY KEY(guild, user, kind, year))")
     conn.execute("CREATE TABLE IF NOT EXISTS gogo_quiz_day("
+                 "guild INTEGER PRIMARY KEY, day TEXT)")
+    # Separate marker for the AUTO daily quiz: a manual /gogo-quiz test
+    # must not count as today's auto question (adam wants GOGO to ask
+    # by itself every day even if he tested earlier).
+    conn.execute("CREATE TABLE IF NOT EXISTS gogo_quiz_auto_day("
                  "guild INTEGER PRIMARY KEY, day TEXT)")
     conn.commit()
 
@@ -278,7 +308,7 @@ def record_event(bot, guild_id, user_id, kind):
     try:
         _conn(bot).execute(
             "INSERT OR IGNORE INTO gogo_events(guild, user, kind, day) VALUES(?,?,?,?)",
-            (guild_id, user_id, kind, datetime.date.today().isoformat()))
+            (guild_id, user_id, kind, _now().date().isoformat()))
         _conn(bot).commit()
     except Exception:
         pass
@@ -288,7 +318,7 @@ async def _anniversary_loop(bot):
     await bot.wait_until_ready()
     while not bot.is_closed():
         try:
-            today = datetime.date.today()
+            today = _now().date()
             for guild in bot.guilds:
                 channel = _announce_channel(bot, guild)
                 if channel is None:
@@ -347,27 +377,16 @@ def _quiz_clear(bot, guild_id):
     _conn(bot).commit()
 
 
-async def start_quiz(bot, guild, member=None, force=False):
+async def start_quiz(bot, guild, member=None, force=False, auto=False):
     """Pick a member + a random voice-channel chat, tag him, ask.
     Returns (text, None) or (None, reason). force replaces a running quiz
-    (manual /gogo-quiz test); the daily auto quiz never forces."""
+    (manual /gogo-quiz test); the daily auto quiz never forces. Only an
+    auto quiz marks the day done, so a manual test never eats it."""
     row = _quiz_row(bot, guild.id)
     if row:
         if time.time() - (row[5] or 0) <= QUIZ_TIMEOUT and not force:
             return None, "already"
         _quiz_clear(bot, guild.id)   # ignored/old question: never block the next
-    # adam: questions go ONLY in voice-channel chats, never text channels
-    def usable(c):
-        return ("afk" not in c.name.casefold()
-                and not any(w in c.name.casefold() for w in EXCLUDE_CHANNEL_WORDS))
-    channels = [c for c in guild.voice_channels
-                if usable(c) and c.permissions_for(guild.me).send_messages]
-    if not channels:
-        # permission check can lie for voice chats: try sending anyway
-        channels = [c for c in guild.voice_channels if usable(c)]
-    if not channels:
-        bot.log(f"[gogolife] quiz: no usable voice channel in {guild.name}")
-        return None, "no_channel"
     if member is None:
         rows = _conn(bot).execute(
             "SELECT user FROM gogo_bonds WHERE guild=? ORDER BY interactions DESC"
@@ -379,6 +398,21 @@ async def start_quiz(bot, guild, member=None, force=False):
         if not candidates:
             return None, "no_member"
         member = random.choice(candidates)
+    # adam: questions go ONLY in voice-channel chats, never text channels.
+    # The quizzed member must be able to SEE the chat, or he can never
+    # answer and the question just blocks the next one for 6 hours.
+    def usable(c):
+        return ("afk" not in c.name.casefold()
+                and not any(w in c.name.casefold() for w in EXCLUDE_CHANNEL_WORDS)
+                and c.permissions_for(member).view_channel)
+    channels = [c for c in guild.voice_channels
+                if usable(c) and c.permissions_for(guild.me).send_messages]
+    if not channels:
+        # permission check can lie for voice chats: try sending anyway
+        channels = [c for c in guild.voice_channels if usable(c)]
+    if not channels:
+        bot.log(f"[gogolife] quiz: no usable voice channel in {guild.name}")
+        return None, "no_channel"
     channel = random.choice(channels)
     # instant: question from the bank, no AI call (adam: GOGO was too slow)
     pool = [q for q in QUESTIONS
@@ -404,8 +438,9 @@ async def start_quiz(bot, guild, member=None, force=False):
     conn.execute("INSERT OR REPLACE INTO gogo_quiz VALUES(?,?,?,?,?,0,?)",
                  (guild.id, member.id, channel.id, question,
                   "\n".join(answers), time.time()))
-    conn.execute("INSERT OR REPLACE INTO gogo_quiz_day VALUES(?,?)",
-                 (guild.id, datetime.date.today().isoformat()))
+    if auto:
+        conn.execute("INSERT OR REPLACE INTO gogo_quiz_auto_day VALUES(?,?)",
+                     (guild.id, _now().date().isoformat()))
     conn.commit()
     return text, None
 
@@ -419,7 +454,26 @@ async def on_message(bot, message):
         if not row:
             return
         user_id, channel_id, question, answers, attempts, started = row
-        if message.author.id != user_id or message.channel.id != channel_id:
+        if message.channel.id != channel_id:
+            return
+        if message.author.id != user_id:
+            # someone else answering in his place: tease the quizzed member
+            if time.time() - started > QUIZ_TIMEOUT:
+                return
+            key = (message.guild.id, message.author.id)
+            if time.time() - _last_proxy.get(key, 0) < 600:
+                return
+            _last_proxy[key] = time.time()
+            target = message.guild.get_member(user_id)
+            who = target.mention if target else f"<@{user_id}>"
+            text = (message.content or "").casefold()
+            accepted = [a for a in answers.split("\n") if a]
+            import re as _re
+            pool = PROXY_CORRECT_LINES if any(
+                _re.search(r"(?<!\w)" + _re.escape(a) + r"(?!\w)", text)
+                for a in accepted) else PROXY_LINES
+            line = _pick_line(message.guild.id, "proxy", pool, who=who)
+            await message.reply(line)
             return
         if time.time() - started > QUIZ_TIMEOUT:
             _quiz_clear(bot, message.guild.id)
@@ -466,12 +520,13 @@ async def _quiz_loop(bot):
     await bot.wait_until_ready()
     while not bot.is_closed():
         try:
-            hour = datetime.datetime.now().hour
-            today = datetime.date.today().isoformat()
+            now = _now()   # owner's timezone, not the host clock
+            hour = now.hour
+            today = now.date().isoformat()
             if 16 <= hour <= 22:
                 for guild in bot.guilds:
                     row = _conn(bot).execute(
-                        "SELECT day FROM gogo_quiz_day WHERE guild=?",
+                        "SELECT day FROM gogo_quiz_auto_day WHERE guild=?",
                         (guild.id,)).fetchone()
                     if row and row[0] == today:
                         continue
@@ -479,7 +534,7 @@ async def _quiz_loop(bot):
                     # nobody runs a command. Random moment from 16:00,
                     # guaranteed by 21:00 if it has not happened yet.
                     if hour >= 21 or random.random() < 0.5:
-                        await start_quiz(bot, guild)
+                        await start_quiz(bot, guild, auto=True)
         except Exception as e:
             bot.log(f"[gogolife] quiz loop error: {e}")
         await asyncio.sleep(1800)
