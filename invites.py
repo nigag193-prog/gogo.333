@@ -118,39 +118,10 @@ def _invited_by(bot, gid, uid):
 
 
 async def _leaderboard_image(bot, guild, rows):
-    """Professional top-inviters card with member avatars (PNG bytes)."""
-    W, row_h, top = 1000, 92, 150
-    H = top + row_h * max(1, len(rows)) + 56
-    img = Image.new("RGB", (W, H), BG)
-    d = ImageDraw.Draw(img)
-    d.rectangle((0, 0, W, 8), fill=GOLD)
-    d.text((48, 40), "TOP INVITERS", font=_font(46), fill=WHITE)
-    d.text((50, 98), f"{guild.name}  •  who brings the most members", font=_font(24, False), fill=GREY)
-    medals = ["#1", "#2", "#3"]
-    if not rows:
-        d.text((48, top + 10), "No invites tracked yet — share your invite link!",
-               font=_font(28, False), fill=GREY)
-    for i, (uid, total, joined, left, bonus) in enumerate(rows):
-        y = top + i * row_h
-        member = guild.get_member(uid)
-        name = member.display_name if member else f"User {uid}"
-        d.rounded_rectangle((36, y, W - 36, y + row_h - 14), radius=18,
-                            fill=CARD, outline=GOLD if i == 0 else (52, 48, 74), width=2)
-        rank = medals[i] if i < 3 else f"#{i + 1}"
-        d.text((60, y + 18), rank, font=_font(36), fill=GOLD if i < 3 else GREY)
-        png = await _avatar_png(member) if member else None
-        img.paste(_circle(png, 60, ring=GOLD if i == 0 else None), (150, y + 9),
-                  _circle(png, 60))
-        d.text((232, y + 12), name[:26], font=_font(32), fill=WHITE)
-        d.text((232, y + 48), f"{joined} joined  •  {left} left" + (f"  •  +{bonus} bonus" if bonus else ""),
-               font=_font(21, False), fill=GREY)
-        label = f"{total} invite" + ("s" if total != 1 else "")
-        tw = d.textlength(label, font=_font(34))
-        d.text((W - 64 - tw, y + 20), label, font=_font(34), fill=GOLD)
-    d.text((48, H - 44), "HERMANOS COMMUNITY  •  GOGO.333", font=_font(19, False), fill=GREY)
-    buf = io.BytesIO()
-    img.save(buf, "PNG")
-    return buf.getvalue()
+    """103: animated 3D podium GIF, top 3 on gold/silver/bronze podium
+    with confetti, the rest listed under it."""
+    import design3d
+    return await design3d.podium_gif(bot, guild, rows)
 
 
 def register(bot):
@@ -300,7 +271,7 @@ def register(bot):
         rows = _leaderboard(bot, interaction.guild.id, limit=10)
         png = await _leaderboard_image(bot, interaction.guild, rows)
         await interaction.followup.send(
-            file=discord.File(io.BytesIO(png), filename="top-inviters.png"))
+            file=discord.File(io.BytesIO(png), filename="top-inviters.gif"))
 
     @bot.tree.command(name="invites-setup",
                       description="Admin: channel where new-member invite announcements are posted")

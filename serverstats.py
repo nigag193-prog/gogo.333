@@ -92,62 +92,15 @@ def _top_inviter(bot, guild):
 
 
 async def _dashboard_image(bot, guild):
-    """Professional server dashboard card with member pictures (PNG bytes)."""
-    W, H = 1200, 640
-    img = Image.new("RGB", (W, H), BG)
-    d = ImageDraw.Draw(img)
-    d.rectangle((0, 0, W, 8), fill=GOLD)
-    # header: server picture + name
-    icon_png = None
-    if guild.icon is not None:
-        try:
-            icon_png = await guild.icon.with_size(128).read()
-        except Exception:
-            icon_png = None
-    av = _circle(icon_png, 110, ring=GOLD)
-    img.paste(av, (48, 42), av)
-    d.text((186, 52), guild.name[:30], font=_font(52), fill=WHITE)
-    d.text((188, 116), "SERVER DASHBOARD", font=_font(24), fill=GOLD)
-    # number cards
+    """Animated 3D dashboard GIF (design3d): shining server name, numbers
+    counting up, newest member name waving, top inviter glowing."""
     nums = _numbers(guild)
-    cards = (("MEMBERS", nums["members"]), ("BOTS", nums["bots"]),
-             ("BOOSTS", nums["boosts"]), ("ROLES", nums["roles"]))
-    cw, gap, y0 = 258, 24, 196
-    for i, (label, value) in enumerate(cards):
-        x = 48 + i * (cw + gap)
-        d.rounded_rectangle((x, y0, x + cw, y0 + 150), radius=20, fill=CARD,
-                            outline=(52, 48, 74), width=2)
-        d.text((x + 24, y0 + 22), label, font=_font(23), fill=GREY)
-        d.text((x + 24, y0 + 58), f"{value:,}", font=_font(58), fill=WHITE)
-    # people cards: newest member + top inviter, with avatars
     humans = [m for m in guild.members if not m.bot and m.joined_at]
     newest = max(humans, key=lambda m: m.joined_at) if humans else None
     inviter, inv_total = _top_inviter(bot, guild)
-    people = (("NEWEST MEMBER", newest, "welcome to the family!"),
-              ("TOP INVITER", inviter, f"{inv_total} invites" if inviter else "no invites yet"))
-    pw, py = 540, 382
-    for i, (label, member, sub) in enumerate(people):
-        x = 48 + i * (pw + gap)
-        d.rounded_rectangle((x, py, x + pw, py + 150), radius=20, fill=CARD,
-                            outline=GOLD if i == 1 and member else (52, 48, 74), width=2)
-        d.text((x + 24, py + 20), label, font=_font(23), fill=GREY)
-        png = None
-        if member is not None:
-            try:
-                png = await member.display_avatar.with_size(128).read()
-            except Exception:
-                png = None
-        av = _circle(png, 76, ring=GOLD if i == 1 else None)
-        img.paste(av, (x + 24, py + 56), av)
-        name = member.display_name[:22] if member else "—"
-        d.text((x + 120, py + 62), name, font=_font(34), fill=WHITE)
-        d.text((x + 120, py + 106), sub, font=_font(22, False), fill=GREY)
-    stamp = time.strftime("%d %b %Y • %H:%M")
-    d.text((48, H - 48), f"HERMANOS COMMUNITY  •  GOGO.333  •  updated {stamp}",
-           font=_font(19, False), fill=GREY)
-    buf = io.BytesIO()
-    img.save(buf, "PNG")
-    return buf.getvalue()
+    import design3d
+    return await design3d.dashboard_gif(bot, guild, nums, newest,
+                                        inviter, inv_total)
 
 
 def register(bot):
@@ -180,7 +133,7 @@ def register(bot):
         png = await _dashboard_image(bot, guild)
         try:
             await msg.edit(attachments=[discord.File(io.BytesIO(png),
-                                                     filename="server-dashboard.png")])
+                                                     filename="server-dashboard.gif")])
         except discord.HTTPException:
             pass
 
@@ -268,7 +221,7 @@ def register(bot):
         png = await _dashboard_image(bot, interaction.guild)
         try:
             msg = await channel.send(file=discord.File(io.BytesIO(png),
-                                                       filename="server-dashboard.png"))
+                                                       filename="server-dashboard.gif"))
         except discord.Forbidden:
             await interaction.followup.send(
                 f"❌ I cannot write in {channel.mention}.", ephemeral=True)
