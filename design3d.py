@@ -206,15 +206,24 @@ async def dashboard_gif(bot, guild, nums, newest, inviter, inv_total):
     return _save_gif(frames)
 
 
-async def podium_gif(bot, guild, rows):
+async def podium_gif(bot, guild, rows, invited=None):
     """103: top inviters on an animated 3D podium + the rest as a list.
-    rows: [(uid, total, joined, left, bonus), ...]"""
-    W, H = 1000, 720
+    Under every inviter, the members he invited show with their Discord
+    pictures. rows: [(uid, total, joined, left, bonus), ...]
+    invited: {inviter_uid: [invited_uid, ...]}"""
+    invited = invited or {}
+    W, H = 1000, 860
     top3 = rows[:3]
     rest = rows[3:8]
     avatars = []
     for uid, *_ in top3:
         avatars.append(await _avatar(guild.get_member(uid)))
+    invited_avatars = {}
+    for inviter_uid, member_ids in invited.items():
+        pics = []
+        for mid in member_ids[:7]:
+            pics.append((mid, await _avatar(guild.get_member(mid), size=64)))
+        invited_avatars[inviter_uid] = pics
     frames = []
     # podium geometry: (x centre, height, colour, label)
     spots = [(500, 240, GOLD, "#1"), (270, 170, (200, 205, 220), "#2"),
@@ -229,7 +238,7 @@ async def podium_gif(bot, guild, rows):
         _shine_text(img, (48, 36), "TOP INVITERS", _font(48), phase)
         d.text((50, 96), f"{guild.name}  •  who brings the most members",
                font=_font(23, False), fill=GREY)
-        base_y = 560
+        base_y = 540
         for spot_i, (cx, height, colour, label) in enumerate(spots):
             row_i = order[spot_i]
             # 3D podium block: front + top + side faces
@@ -261,16 +270,37 @@ async def podium_gif(bot, guild, rows):
                 label2 = f"{total} invites"
                 d.text((cx - d.textlength(label2, font=_font(24)) / 2, base_y + 52),
                        label2, font=_font(24), fill=GOLD)
-        # rest of the leaderboard under the podium
-        y = base_y + 96
+                # the invited members, with their Discord pictures
+                pics = invited_avatars.get(uid, [])
+                if pics:
+                    size2, gap2 = 44, 8
+                    total_w = len(pics) * size2 + (len(pics) - 1) * gap2
+                    start_x = cx - total_w / 2
+                    for k, (mid, png) in enumerate(pics):
+                        bob2 = int(math.sin(phase * math.pi * 2 + k * 0.9) * 3)
+                        pic = _circle(png, size2, ring=WHITE, ring_width=2)
+                        img.paste(pic, (int(start_x + k * (size2 + gap2)),
+                                        base_y + 92 + bob2), pic)
+                    extra = len(invited.get(uid, [])) - len(pics)
+                    if extra > 0:
+                        d.text((cx + total_w / 2 + 8, base_y + 102),
+                               f"+{extra}", font=_font(22), fill=GREY)
+        # rest of the leaderboard under the podium, invited pictures too
+        y = base_y + 160
         for i, (uid, total, joined, left, bonus) in enumerate(rest):
             member = guild.get_member(uid)
             name = member.display_name[:24] if member else f"User {uid}"
             d.text((70, y), f"#{i + 4}  {name}", font=_font(24), fill=GREY)
+            pics = invited_avatars.get(uid, [])
+            px = 70 + d.textlength(f"#{i + 4}  {name}", font=_font(24)) + 18
+            for mid, png in pics[:5]:
+                pic = _circle(png, 34, ring=GREY, ring_width=2)
+                img.paste(pic, (int(px), y - 4), pic)
+                px += 42
             label = f"{total} invites"
             d.text((W - 70 - d.textlength(label, font=_font(24)), y),
                    label, font=_font(24), fill=GREY)
-            y += 30
+            y += 44
             if y > H - 30:
                 break
         frames.append(img.convert("P", palette=Image.ADAPTIVE, colors=128))

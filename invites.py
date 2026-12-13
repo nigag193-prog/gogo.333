@@ -117,11 +117,21 @@ def _invited_by(bot, gid, uid):
     return row[0] if row else None
 
 
+def _invited_members(bot, gid, inviter):
+    """User ids this inviter brought who are still in the server."""
+    return [r[0] for r in bot.db.conn.execute(
+        "SELECT user FROM invite_joins WHERE guild=? AND inviter=?"
+        " AND left=0 ORDER BY ts DESC", (gid, inviter)).fetchall()]
+
+
 async def _leaderboard_image(bot, guild, rows):
-    """103: animated 3D podium GIF, top 3 on gold/silver/bronze podium
-    with confetti, the rest listed under it."""
+    """103: animated 3D podium GIF. The top inviter stands highest, and
+    under every inviter the members he invited show with their Discord
+    pictures (adam: not only the inviter, the invited too)."""
     import design3d
-    return await design3d.podium_gif(bot, guild, rows)
+    invited = {uid: _invited_members(bot, guild.id, uid)
+               for uid, *_ in rows}
+    return await design3d.podium_gif(bot, guild, rows, invited)
 
 
 def register(bot):
