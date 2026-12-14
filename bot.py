@@ -664,6 +664,10 @@ class ServerBot(discord.Client):
                                      member=after)
         added = [r for r in after.roles if r not in before.roles]
         removed = [r for r in before.roles if r not in after.roles]
+        try:
+            await rolesys.warn_guard(self, before, after)
+        except Exception as e:
+            self.log(f"[warn] guard error: {e}")
         added = await self._guard_xp_grants(before, after, added)
         removed = await self._guard_xp_roles(before, after, removed)
         if added or removed:

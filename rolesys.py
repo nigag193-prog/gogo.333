@@ -1,5 +1,7 @@
 
 """Role self-service, warning/moderation and command guard for GOGO."""
+import asyncio
+import json
 import re
 import time
 import datetime
@@ -208,68 +210,218 @@ def _looks_like_insult(content):
     return obvious
 
 
-async def anti_insult(bot, message):
-    """Delete obvious insults and escalate Warn 1 -> Warn 3."""
-    if not message.guild or message.author.bot or not _looks_like_insult(message.content):
+_own_warn_changes = set()   # (guild, user) the bot itself is changing warn roles for
+
+
+def _is_owner_founder(guild, member):
+    if member is None:
         return False
+    if member.id == guild.owner_id:
+        return True
+    return any("owner" in r.name.casefold() or "founder" in r.name.casefold()
+               for r in getattr(member, "roles", []))
 
+
+def _member_role(guild):
+    for r in guild.roles:
+        if "member" in r.name.casefold() and not r.managed:
+            return r
+    return None
+
+
+def _reset_warns(bot, guild, user_id):
+    bot.db.conn.execute("DELETE FROM warns WHERE guild=? AND user=?",
+                        (guild.id, user_id))
+    bot.db.conn.commit()
+
+
+async def _classify_insult(bot, message):
+    """AI decides (adam: machi lista, AI y-3raf wach saban w chkon
+    l-mustahdaf). Returns target: owner|server|bot|staff|member|none.
+    Member-vs-member insults are allowed; only server/owner/bot/staff
+    targets earn a warn."""
     guild = message.guild
+    owner = guild.get_member(guild.owner_id)
+    system = (
+        "You classify one Discord message from a Moroccan Darija server. "
+        "Decide if it contains a real insult (saban) in Darija, Arabic, "
+        "French or English, and who it targets. Joking between friends "
+        "with mild words is not a real insult. "
+        f"The server is called {guild.name}. The server owner is "
+        f"{owner.display_name if owner else 'the owner'}. The bot is GOGO. "
+        "Targets: 'owner' (insults the server owner), 'server' (insults "
+        "the server itself or anything in it: channels, roles, rules), "
+        "'bot' (insults GOGO the bot), 'staff' (insults admins/mods), "
+        "'member' (insults a normal member only), 'none' (no insult). "
+        'Reply ONLY JSON: {"insult": true/false, "target": "..."}')
+    try:
+        import assistant
+        raw = await asyncio.to_thread(
+            assistant._gemini, getattr(bot, "ai_key", None), system,
+            message.content[:500], True)
+        data = json.loads(re.sub(r"^```(?:json)?|```$", "", (raw or "").strip(),
+                                 flags=re.I).strip())
+        if data.get("insult") and data.get("target") in (
+                "owner", "server", "bot", "staff", "member"):
+            return data["target"]
+    except Exception as e:
+        bot.log(f"[warn] insult classify failed: {e}")
+    return "none"
 
+
+def _might_be_server_insult(message):
+    """Cheap pre-filter so the AI is not called on every message: only
+    when the message mentions the owner/bot, names the server/owner/bot,
+    or contains a known insult word (AI then decides the real target)."""
+    guild = message.guild
+    text = message.content or ""
+    low = text.casefold()
+    mentioned = {m.id for m in message.mentions}
+    if guild.owner_id in mentioned or guild.me.id in mentioned:
+        return True
+    ref = getattr(getattr(message, "reference", None), "resolved", None)
+    if ref is not None and getattr(ref, "author", None) is not None \
+            and ref.author.id in (guild.owner_id, guild.me.id):
+        return True
+    words = set(re.findall(r"[\w\u0600-\u06ff']+", low))
+    if words & SERVER_WORDS or words & OWNER_WORDS:
+        return True
+    if guild.name.casefold() in low or "gogo" in low or "hermanos" in low:
+        return True
+    return _looks_like_insult(text)
+
+
+async def anti_insult(bot, message):
+    """GOGO guards the server (adam 2026-12-14): AI-classified insults
+    against the server/owner/bot/staff earn a warn; member-vs-member is
+    allowed. 3 warns: all roles stripped, only Member stays, warns reset
+    to zero. 3 warns again while holding only Member: ban. If the owner
+    gave roles back meanwhile, the cycle strips them instead of banning."""
+    if not message.guild or message.author.bot:
+        return False
+    guild = message.guild
+    member = guild.get_member(message.author.id) or message.author
+    if _is_owner_founder(guild, member):
+        return False
+    if not _might_be_server_insult(message):
+        return False
+    target = await _classify_insult(bot, message)
+    if target in ("none", "member"):
+        return False                    # normal member banter: allowed
     try:
         await message.delete()
     except discord.HTTPException:
         pass
-
-    bot.db.add_warn(guild.id, message.author.id, "insulting the server/owner")
-    level = min(_warn_count(bot, guild, message.author.id), 3)
-    member = guild.get_member(message.author.id) or message.author
-
-    try:
-        await _set_warn_role(guild, member, level)()
-    except Exception:
-        pass
-
-    if level >= 3:
+    bot.db.add_warn(guild.id, member.id, f"insulting the {target}")
+    count = _warn_count(bot, guild, member.id)
+    member_role = _member_role(guild)
+    if count >= 3:
+        others = [r for r in member.roles
+                  if not r.is_default() and not r.managed
+                  and r.name not in WARN_ROLE_NAMES
+                  and r != member_role and r < guild.me.top_role]
+        _reset_warns(bot, guild, member.id)
+        _own_warn_changes.add((guild.id, member.id))
         try:
-            await member.timeout(
-                datetime.timedelta(hours=1),
-                reason="Warn 3: insulting server/owner",
-            )
-        except discord.HTTPException:
-            pass
-
-        text = (
-            f"⚠️ {member.mention} Warn 3/3. احترام السيرفر والـOwner واجب. "
-            "خديتي timeout لمدة **1h**."
-        )
-    elif level == 2:
-        text = (
-            f"⚠️ {member.mention} عندك دابا **Warn 2/3**. "
-            "بقا غير إنذار واحد قبل العقوبة ديال Warn 3."
-        )
+            warn_roles = [r for r in member.roles if r.name in WARN_ROLE_NAMES]
+            if warn_roles:
+                await member.remove_roles(*warn_roles, reason="warn cycle reset")
+            if not others:
+                # only Member left: nothing more to strip -> ban
+                await member.ban(reason="3 warns again with only Member role: "
+                                        "insulting server/owner/bot",
+                                 delete_message_seconds=0)
+                text = (f"🔨 {member.mention} tbana. Khda 3 warnat, thhaydo lih "
+                        "roles, w 3awd sab w khda 3 warnat akhrin.")
+                await message.channel.send(text)
+                await bot.event_log(guild, "mod", "🔨 Ban (warn cycle)",
+                                    f"{member.mention} — insulting the {target}",
+                                    0xE74C3C)
+                return True
+            await member.remove_roles(*others, reason="Warn 3/3: roles stripped")
+            if member_role and member_role not in member.roles:
+                await member.add_roles(member_role, reason="Warn 3/3")
+        except discord.HTTPException as e:
+            bot.log(f"[warn] strip/ban failed for {member}: {e}")
+        finally:
+            _own_warn_changes.discard((guild.id, member.id))
+        text = (f"⚠️ {member.mention} smhli walakin wsalti **3 warnat**, "
+                "hayadt lik ga3 roles w b9at lik ghir **Member** bach "
+                "t-t3allem ma tsabch. Warnat rj3o zero, walakin ila 3awdti "
+                "sabiti w khditi 3 warnat akhrin ghadi **t-tbana** 🔨")
     else:
-        text = (
-            f"⚠️ {member.mention} هادي **Warn 1/3**. "
-            "ما تسبّش السيرفر ولا الـOwner."
-        )
-
+        _own_warn_changes.add((guild.id, member.id))
+        try:
+            await _set_warn_role(guild, member, count)()
+        except Exception:
+            pass
+        finally:
+            _own_warn_changes.discard((guild.id, member.id))
+        if target == "owner":
+            text = (f"👑 {member.mention} jma3 kark, ma tsabch **Owner** "
+                    f"wala ghadi t-tbana. Hadi **Warn {count}/3**.")
+        elif target == "bot":
+            text = (f"🤖 {member.mention} ana GOGO, ma tsabnich. "
+                    f"Hadi **Warn {count}/3**.")
+        else:
+            text = (f"⚠️ {member.mention} ma tsabch server. "
+                    f"Hadi **Warn {count}/3**"
+                    + (" — ba9i warn wahda w ghadi y-thaydo lik roles."
+                       if count == 2 else "."))
     try:
-        await message.channel.send(text, delete_after=8)
+        await message.channel.send(text)
     except discord.HTTPException:
         pass
-
     try:
-        await bot.event_log(
-            guild,
-            "mod",
-            f"⚠️ Warning {level}/3",
-            f"{member.mention} — insulting server/owner",
-            0xE67E22,
-        )
+        await bot.event_log(guild, "mod", f"⚠️ Warning {min(count, 3)}/3",
+                            f"{member.mention} — insulting the {target}",
+                            0xE67E22)
     except Exception:
         pass
-
     return True
+
+
+async def warn_guard(bot, before, after):
+    """Warn roles are protected (adam): only Owner/Founder may remove
+    them. Anyone else removing one gets it restored. Owner/Founder
+    removing one resets the member's warns to zero."""
+    guild = after.guild
+    removed = [r for r in before.roles
+               if r not in after.roles and r.name in WARN_ROLE_NAMES]
+    if not removed or (guild.id, after.id) in _own_warn_changes:
+        return
+    await asyncio.sleep(2)              # let the audit log catch up
+    executor = None
+    try:
+        async for entry in guild.audit_logs(
+                limit=5, action=discord.AuditLogAction.member_role_update):
+            if entry.target and entry.target.id == after.id:
+                executor = entry.user
+                break
+    except discord.HTTPException:
+        pass
+    if executor is not None and executor.id == guild.me.id:
+        return                          # the bot itself (cycle reset)
+    exec_member = guild.get_member(executor.id) if executor else None
+    if _is_owner_founder(guild, exec_member):
+        _reset_warns(bot, guild, after.id)
+        bot.log(f"[warn] {executor} removed warn from {after}: reset to zero")
+        return
+    # not allowed: restore the warn role
+    _own_warn_changes.add((guild.id, after.id))
+    try:
+        await after.add_roles(*removed, reason="warn role protected: "
+                                               "only Owner/Founder may remove")
+        bot.log(f"[warn] warn removal by {executor} blocked, restored on {after}")
+        await bot.event_log(
+            guild, "mod", "🛡️ Warn removal blocked",
+            f"{after.mention} — warn role restored "
+            f"(removed by {executor.mention if executor else 'unknown'})",
+            0xE67E22)
+    except discord.HTTPException:
+        pass
+    finally:
+        _own_warn_changes.discard((guild.id, after.id))
 
 
 def _is_prefix_command(content):

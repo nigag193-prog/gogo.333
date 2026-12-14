@@ -560,7 +560,6 @@ def main():
         import rolesys
         owner_ai.KEY_FOR = key_for
         owner_ai.install(assistant)                  # before the key wrapper below
-        owner_ai.install_insult_escalation(rolesys)
         print("[owner] ready: the server owner can give GOGO orders in plain words")
     except ImportError:
         print("[owner] owner_ai.py not found next to run_bot.py: owner commands are off")
