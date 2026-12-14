@@ -361,8 +361,8 @@ def make_predictions(bot, guild):
     # 2. next HR XP: voice minutes close to 60 without the role
     try:
         rows = conn.execute(
-            "SELECT user, voice_minutes FROM xp WHERE guild=?"
-            " AND voice_minutes BETWEEN 35 AND 59 ORDER BY voice_minutes DESC"
+            "SELECT user, minutes FROM voice_time WHERE guild=?"
+            " AND minutes BETWEEN 35 AND 59 ORDER BY minutes DESC"
             " LIMIT 5", (guild.id,)).fetchall()
         for uid, minutes in rows:
             member = guild.get_member(uid)

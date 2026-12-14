@@ -350,10 +350,55 @@ def register(bot):
 
     bot.invites_protect_delete = protect_delete
 
+    async def on_raw_message_delete(payload):
+        # discord.py only fires on_message_delete for CACHED messages;
+        # after a restart the cache is empty, so deleting the leaderboard
+        # then would go unseen and the protection would look dead.
+        # Raw events fire always; skip cached ones (already handled).
+        try:
+            if payload.cached_message is not None or not payload.guild_id:
+                return
+            guild = bot.get_guild(payload.guild_id)
+            if guild is None:
+                return
+            saved = _cfg(bot, guild.id).get("leaderboard_message") or {}
+            if saved.get("id") != payload.message_id:
+                return
+            channel = guild.get_channel(payload.channel_id)
+            if channel is None:
+                return
+
+            class _Deleted:
+                pass
+
+            msg = _Deleted()
+            msg.guild = guild
+            msg.channel = channel
+            msg.id = payload.message_id
+            await protect_delete(msg)
+        except Exception as e:
+            bot.log(f"[invites] raw delete protection error: {e}")
+
+    bot.on_raw_message_delete = on_raw_message_delete
+
     @bot.tree.command(name="invite-leaderboard",
                       description="Top 10 inviters of the server (image card with avatars)")
+    @app_commands.default_permissions(manage_guild=True)
     @app_commands.guild_only()
     async def leaderboard_cmd(interaction: discord.Interaction):
+        # This command MOVES the protected leaderboard pointer, so only
+        # staff may run it: any member running it elsewhere would leave
+        # the real leaderboard stale and unprotected.
+        user = interaction.user
+        allowed = (user.id == interaction.guild.owner_id
+                   or user.guild_permissions.manage_guild
+                   or any("owner" in r.name.casefold()
+                          or "founder" in r.name.casefold()
+                          for r in getattr(user, "roles", [])))
+        if not allowed:
+            await interaction.response.send_message(
+                "Had l-command ghir l-staff (Manage Server).", ephemeral=True)
+            return
         await interaction.response.defer()
         rows = _leaderboard(bot, interaction.guild.id, limit=10)
         png = await _leaderboard_image(bot, interaction.guild, rows)

@@ -80,18 +80,22 @@ async def on_message(bot, message):
         seen = conn.execute(
             "SELECT 1 FROM server_memories WHERE guild=? AND kind='first'"
             " AND user=?", (guild_id, user_id)).fetchone()
-        if not seen and message.content:
+        joined = message.author.joined_at
+        recent_join = joined is not None and (
+            time.time() - joined.timestamp() < 86400)
+        if not seen and message.content and recent_join:
             remember(bot, guild_id, "first", user_id,
                      f"{message.author.display_name} gal awal message dyalo: "
                      f"\"{message.content[:200]}\"")
         # mediation answers
         rows = conn.execute(
             "SELECT a, b, channel, a_done, b_done FROM mediations"
-            " WHERE guild=? AND done=0 AND (a=? OR b=?)",
-            (guild_id, user_id, user_id)).fetchall()
+            " WHERE guild=? AND done=0 AND started>? AND (a=? OR b=?)",
+            (guild_id, time.time() - 86400, user_id, user_id)).fetchall()
         for a, b, channel_id, a_done, b_done in rows:
             if message.channel.id != channel_id:
                 continue
+            was_done = a_done if user_id == a else b_done
             if user_id == a:
                 a_done = 1
             if user_id == b:
@@ -127,7 +131,7 @@ async def on_message(bot, message):
                 remember(bot, guild_id, "peace", a,
                          f"{ma.display_name if ma else a} w "
                          f"{mb.display_name if mb else b} tsal7o b mosa3adat GOGO 🕊️")
-            else:
+            elif not was_done:
                 other = b if user_id == a else a
                 await message.reply(
                     f"🕊️ {message.author.mention} jawb! Ba9i ghir <@{other}> "
