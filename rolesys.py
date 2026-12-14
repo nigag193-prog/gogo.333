@@ -36,8 +36,11 @@ INSULT_WORDS = {
     "fuck", "fucking", "shit", "bitch", "asshole", "idiot", "stupid", "retard",
     "pute", "putain", "merde", "connard", "connasse", "salope",
     "zamel", "zaml", "9a7ba", "m9wd", "mkhwr", "7mar", "hmar", "kelb",
-    "kalb", "sb", "sbb", "sabb",
+    "kalb", "sb", "sbb", "sabb", "t9awd", "9awd", "khra", "zbi",
+    "tabon", "9lawi", "bghal", "mkalkh", "mklakh", "khanz", "jahil",
+    "weldl9a7ba", "l9a7ba", "7ayawan", "hayawan",
     "كلب", "حمار", "قحبة", "قحب", "خرا", "وسخ", "متخلف", "غبي", "سير تقود",
+    "زامل", "تقود", "بغل", "مكالخ", "جاهل", "خانز", "حيوان",
 }
 SERVER_WORDS = {"server", "serveur", "سيرفر", "السيرفر", "servera", "srv"}
 OWNER_WORDS = {"owner", "المالك", "مول السيرفر", "مولسيرفر", "مول", "admin", "ادمين"}
@@ -214,11 +217,18 @@ def _set_warn_role(guild, member, level):
 
 def _looks_like_insult(content):
     s = content.lower().strip()
-    words = set(re.findall(r"[\w\u0600-\u06ff']+", s))
-    obvious = bool(words & INSULT_WORDS) or any(
-        insult in s for insult in INSULT_WORDS if len(insult) >= 4
+    # Elongated spellings ("keeeelb", "9a7baaa") and letter-by-letter
+    # spellings ("k.e.l.b") must still reach the AI classifier: collapse
+    # repeated letters and drop separators for the pre-filter check.
+    # This list only decides when to ASK the AI; the AI still decides
+    # whether it is a real insult and who it targets (adam's rule).
+    collapsed = re.sub(r"(.)\1+", r"\1", s)
+    squashed = re.sub(r"[^\w\u0600-\u06ff]", "", collapsed)
+    words = set(re.findall(r"[\w\u0600-\u06ff']+", collapsed))
+    return bool(words & INSULT_WORDS) or any(
+        insult in collapsed or insult in squashed
+        for insult in INSULT_WORDS if len(insult) >= 4
     )
-    return obvious
 
 
 _own_warn_changes = {}   # (guild, user, role_id) -> expiry: warn removals the bot itself made
@@ -354,12 +364,20 @@ def _might_be_server_insult(message):
     guild = message.guild
     text = message.content or ""
     low = text.casefold()
-    mentioned = {m.id for m in message.mentions}
-    if guild.owner_id in mentioned or guild.me.id in mentioned:
+    def _protected(m):
+        # Owner/Founder/staff/GOGO: a message aimed at them must reach
+        # the AI even when the insult word is not in the pre-filter
+        # list, otherwise "AI decides" never happens for staff targets.
+        return (m is not None and (
+            m.id in (guild.owner_id, guild.me.id)
+            or _is_owner_founder(guild, m)
+            or getattr(getattr(m, "guild_permissions", None),
+                       "manage_messages", False)))
+
+    if any(_protected(m) for m in message.mentions):
         return True
     ref = getattr(getattr(message, "reference", None), "resolved", None)
-    if ref is not None and getattr(ref, "author", None) is not None \
-            and ref.author.id in (guild.owner_id, guild.me.id):
+    if ref is not None and _protected(getattr(ref, "author", None)):
         return True
     words = set(re.findall(r"[\w\u0600-\u06ff']+", low))
     if words & SERVER_WORDS or words & OWNER_WORDS:
