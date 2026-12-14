@@ -303,12 +303,24 @@ def register(bot):
             saved = cfg.get("leaderboard_message") or {}
             if saved.get("id") != message.id:
                 return
-            # who deleted it? audit log, fresh entry only
+            # who deleted it? The audit log lags the delete event, so
+            # wait for it (same 1.5s pattern as bot.py) and only trust a
+            # FRESH entry for THIS channel: without that, adam deleting
+            # it himself reads as "unknown" and GOGO reposts it, so the
+            # owner could never delete the leaderboard for good.
+            await asyncio.sleep(2)
             executor = None
             try:
                 async for entry in message.guild.audit_logs(
-                        limit=5, action=discord.AuditLogAction.message_delete):
-                    if entry.target and entry.target.id == bot.user.id:
+                        limit=10, action=discord.AuditLogAction.message_delete):
+                    extra = getattr(entry, "extra", None)
+                    chan = getattr(extra, "channel", None)
+                    fresh = (discord.utils.utcnow()
+                             - entry.created_at).total_seconds() < 30
+                    if (entry.target and entry.target.id == bot.user.id
+                            and fresh
+                            and (chan is None
+                                 or chan.id == message.channel.id)):
                         executor = entry.user
                         break
             except discord.HTTPException:

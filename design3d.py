@@ -293,10 +293,23 @@ async def podium_gif(bot, guild, rows, invited=None):
     return _save_gif(frames)
 
 
+def _casablanca_hour():
+    """Bot timezone, not host timezone (host clock runs an hour ahead,
+    same bug the daily quiz had)."""
+    try:
+        import datetime
+        import os
+        from zoneinfo import ZoneInfo
+        return datetime.datetime.now(
+            ZoneInfo(os.getenv("TIMEZONE", "Africa/Casablanca"))).hour
+    except Exception:
+        return time.localtime().tm_hour
+
+
 async def banner_image(bot, guild):
     """109: living banner: time of day + GOGO mood + top member."""
     W, H = 1200, 480
-    hour = time.localtime().tm_hour
+    hour = _casablanca_hour()
     if 6 <= hour < 12:
         sky, label = (255, 170, 90), "SBAH LKHEIR ☀️"
     elif 12 <= hour < 18:
