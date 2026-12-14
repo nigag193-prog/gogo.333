@@ -187,6 +187,8 @@ def _call_model(model, key, system, question, max_tokens, low_thinking):
         if r.status_code == 400 and "thinking" in msg.lower() and "thinkingConfig" in gen:
             return "retry_no_thinking", None                # this model does not take that setting
         print(f"[gogo-ai] {model}: HTTP {r.status_code} - {msg}")
+        if r.status_code in (401, 403):
+            return "dead_key", None   # key deleted/disabled: all models fail alike
         return "http", None
     data = r.json()
     cand = (data.get("candidates") or [{}])[0]
@@ -202,6 +204,8 @@ def _llm(key, system, question, max_tokens=2500):
     """Gemini call with a fast fallback: a model that times out is skipped for 5 minutes,
     each try waits at most 25 s, and the whole thing gives up after about 70 s."""
     import assistant                      # reuse its model list
+    if not key or assistant._dead_key_until.get(hash(key), 0) > time.time():
+        return assistant._groq(system, question, True)   # backup AI
     started = time.time()
     models = [m for m in assistant.MODELS if _slow.get(m, 0) <= started] or list(assistant.MODELS)
     for model in models:
@@ -213,10 +217,14 @@ def _llm(key, system, question, max_tokens=2500):
             status, text = _call_model(model, key, system, question, max_tokens, False)
         if status == "ok":
             return text
+        if status == "dead_key":
+            assistant._dead_key_until[hash(key)] = time.time() + 1800
+            print("[gogo-ai] API key is dead - replace GEMINI_API_KEY in host Environnement/.env and restart")
+            return assistant._groq(system, question, True)
         if status == "timeout":
             _slow[model] = time.time() + 300
             print(f"[gogo-ai] {model}: too slow (>{READ_TIMEOUT}s), I skip it for 5 minutes and use the next model")
-    return None
+    return assistant._groq(system, question, True)   # all Gemini failed
 
 
 def _parse(raw):

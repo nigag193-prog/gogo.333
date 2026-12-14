@@ -1,6 +1,7 @@
 """Custom public voice channels + multilingual AI server assistant (Darija friendly)."""
 import asyncio
 import json
+import os
 import re
 import time
 
@@ -11,7 +12,9 @@ from discord import app_commands
 CATCH = "server hermanos a9wad server"          # forced catchphrase in every reply
 COOLDOWN = 5.0                                     # seconds between questions per user
 # Newest first; each is tried until one answers (quota / overload / retired).
-MODELS = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+# lite first: the big flash models hit HTTP 503 "high demand" (adam's log
+# 2026-12-14) while lite answers fast; big ones remain as fallback.
+MODELS = ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.1-flash-lite"]
 GEMINI_URL = ("https://generativelanguage.googleapis.com/v1beta/models/"
               "{model}:generateContent")
 
@@ -45,6 +48,7 @@ DANGEROUS = ("administrator", "manage_guild", "manage_roles", "manage_channels",
              "view_audit_log", "move_members", "mute_members", "deafen_members", "view_guild_insights")
 
 _last_ask = {}   # (guild, user) -> timestamp
+_dead_key_until = {}   # hash(key) -> timestamp; a 401/403 key stays dead, don't retry every model/call
 
 
 # ------------------------------------------------------------ database
@@ -168,11 +172,43 @@ async def _build_context(guild):
     return "\n".join(lines)[:6000]
 
 
+def _groq(system, question, as_json=False):
+    """Free backup AI (Groq, no card): used when every Gemini model fails
+    (503 high demand / dead key). Needs GROQ_API_KEY in .env/Environnement;
+    without it this quietly does nothing."""
+    gkey = os.getenv("GROQ_API_KEY", "").strip()
+    if not gkey:
+        return None
+    try:
+        body = {"model": os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile"),
+                "messages": [{"role": "system", "content": system},
+                             {"role": "user", "content": question}],
+                "max_tokens": 4096 if as_json else 2048}
+        if as_json:
+            body["response_format"] = {"type": "json_object"}
+        r = requests.post("https://api.groq.com/openai/v1/chat/completions",
+                          headers={"Authorization": f"Bearer {gkey}",
+                                   "content-type": "application/json"},
+                          json=body, timeout=30)
+        if r.status_code != 200:
+            print(f"[gogo-ai] groq: HTTP {r.status_code} - {r.text[:200]}")
+            return None
+        text = (r.json()["choices"][0]["message"]["content"] or "").strip()
+        if text:
+            print("[gogo-ai] answered by Groq backup")
+        return text or None
+    except Exception as e:
+        print(f"[gogo-ai] groq: {type(e).__name__}: {e}")
+        return None
+
+
 def _gemini(key, system, question, as_json=False):
     """Tries the models in order. Prints why a model failed (see the bot console).
     Note: temperature/top_p are deprecated on Gemini 3.6+ and must NOT be sent,
     so we don't send any sampling params. Gemini 3.x 'thinking' tokens count against
     maxOutputTokens, so the limits are generous."""
+    if not key or _dead_key_until.get(hash(key), 0) > time.time():
+        return _groq(system, question, as_json)   # dead/no key: backup AI
     for model in MODELS:
         try:
             r = requests.post(
@@ -191,6 +227,14 @@ def _gemini(key, system, question, as_json=False):
                 except Exception:
                     msg = r.text[:200]
                 print(f"[gogo-ai] {model}: HTTP {r.status_code} - {msg}")
+                if r.status_code in (401, 403):
+                    # The KEY is dead (deleted/disabled service account):
+                    # every model will fail the same way. Stop now and
+                    # remember for 30 min instead of 4 calls + log spam
+                    # on every question until adam replaces the key.
+                    _dead_key_until[hash(key)] = time.time() + 1800
+                    print("[gogo-ai] API key is dead - replace GEMINI_API_KEY in host Environnement/.env and restart")
+                    return _groq(system, question, as_json)
                 continue                      # retired / quota: try the next model
             data = r.json()
             cand = (data.get("candidates") or [{}])[0]
@@ -202,7 +246,7 @@ def _gemini(key, system, question, as_json=False):
                   f"promptFeedback={data.get('promptFeedback')})")
         except Exception as e:
             print(f"[gogo-ai] {model}: {type(e).__name__}: {e}")
-    return None
+    return _groq(system, question, as_json)   # all Gemini failed (503...)
 
 
 def _faq_answer(bot, guild_id, question):

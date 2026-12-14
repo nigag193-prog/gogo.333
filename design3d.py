@@ -121,8 +121,10 @@ def _confetti(d, w, h, phase, seed=7, count=70):
 
 def _save_gif(frames, duration=90):
     buf = io.BytesIO()
+    # optimize=False: optimize is very slow on the weak host and was part
+    # of the heartbeat-blocked freeze; file is a bit bigger, render is fast.
     frames[0].save(buf, "GIF", save_all=True, append_images=frames[1:],
-                   duration=duration, loop=0, optimize=True)
+                   duration=duration, loop=0, optimize=False)
     return buf.getvalue()
 
 
@@ -146,6 +148,18 @@ async def dashboard_gif(bot, guild, nums, newest, inviter, inv_total):
             icon_png = None
     newest_png = await _avatar(newest)
     inviter_png = await _avatar(inviter)
+    # Rendering 18 frames is CPU work: it must NOT run on the event loop,
+    # or the whole bot freezes (heartbeat blocked) on the weak host.
+    return await asyncio.to_thread(
+        _dashboard_render, guild.name, nums,
+        newest.display_name if newest else None, newest_png,
+        inviter.display_name if inviter else None, inviter_png,
+        inv_total, icon_png)
+
+
+def _dashboard_render(guild_name, nums, newest_name, newest_png,
+                      inviter_name, inviter_png, inv_total, icon_png):
+    W, H = 1100, 600
     cards = (("MEMBERS", nums["members"]), ("BOTS", nums["bots"]),
              ("BOOSTS", nums["boosts"]), ("ROLES", nums["roles"]))
     frames = []
@@ -159,7 +173,7 @@ async def dashboard_gif(bot, guild, nums, newest, inviter, inv_total):
         pulse = 104 + int(math.sin(phase * math.pi * 2) * 5)
         av = _circle(icon_png, pulse, ring=GOLD, ring_width=4)
         img.paste(av, (48 + (110 - pulse) // 2, 40 + (110 - pulse) // 2), av)
-        _shine_text(img, (186, 50), guild.name[:26], _font(54), phase)
+        _shine_text(img, (186, 50), guild_name[:26], _font(54), phase)
         d.text((188, 118), "SERVER DASHBOARD", font=_font(24), fill=GOLD)
         # number cards counting up with a 3D shadow
         cw, gap, y0 = 238, 22, 188
@@ -176,11 +190,11 @@ async def dashboard_gif(bot, guild, nums, newest, inviter, inv_total):
             d.text((x + 22, y0 + 56), f"{shown:,}", font=_font(56), fill=WHITE)
         # people cards
         pw, py = 492, 362
-        people = (("NEWEST MEMBER", newest, newest_png,
+        people = (("NEWEST MEMBER", newest_name, newest_png,
                    "welcome to the family!", False),
-                  ("TOP INVITER", inviter, inviter_png,
-                   f"{inv_total} invites" if inviter else "no invites yet", True))
-        for i, (label, member, png, sub, gold) in enumerate(people):
+                  ("TOP INVITER", inviter_name, inviter_png,
+                   f"{inv_total} invites" if inviter_name else "no invites yet", True))
+        for i, (label, member_name, png, sub, gold) in enumerate(people):
             x = 48 + i * (pw + gap)
             glow = int(120 + 100 * math.sin(phase * math.pi * 2)) if gold else 70
             d.rounded_rectangle((x + 6, py + 8, x + pw + 6, py + 148),
@@ -194,7 +208,7 @@ async def dashboard_gif(bot, guild, nums, newest, inviter, inv_total):
             av = _circle(png, 74, ring=GOLD if gold else PURPLE, ring_width=ring_w)
             bob = int(math.sin(phase * math.pi * 2 + i * 2) * 4)
             img.paste(av, (x + 22, py + 52 + bob), av)
-            name = member.display_name[:20] if member else "—"
+            name = member_name[:20] if member_name else "—"
             _wave_text(img, (x + 116, py + 56), name, _font(34), phase + i * 0.3,
                        colour=GOLD if gold else WHITE)
             d.text((x + 116, py + 102), sub, font=_font(22, False), fill=GREY)
@@ -218,8 +232,11 @@ async def podium_gif(bot, guild, rows, invited=None):
     row_h = 168
     H = 170 + row_h * max(1, len(rows)) + 40
     avatars = {}
+    names = {}
     for uid, *_ in rows:
-        avatars[uid] = await _avatar(guild.get_member(uid), size=128)
+        member = guild.get_member(uid)
+        names[uid] = member.display_name if member else None
+        avatars[uid] = await _avatar(member, size=128)
     invited_data = {}
     for inviter_uid, member_ids in invited.items():
         pics = []
@@ -228,6 +245,15 @@ async def podium_gif(bot, guild, rows, invited=None):
             pics.append((mid, member.display_name[:12] if member else str(mid),
                          await _avatar(member, size=64)))
         invited_data[inviter_uid] = pics
+    # Tallest GIF of the bot (up to ~1550px, 18 frames): render off-loop.
+    return await asyncio.to_thread(
+        _podium_render, guild.name, rows, invited, avatars, invited_data, names)
+
+
+def _podium_render(guild_name, rows, invited, avatars, invited_data, names):
+    W = 1050
+    row_h = 168
+    H = 170 + row_h * max(1, len(rows)) + 40
     medals = [GOLD, (200, 205, 220), (220, 150, 90)]
     frames = []
     for f in range(FRAMES):
@@ -237,15 +263,14 @@ async def podium_gif(bot, guild, rows, invited=None):
         d.rectangle((0, 0, W, 8), fill=GOLD)
         _confetti(d, W, H, phase, seed=23, count=60)
         _shine_text(img, (48, 34), "TOP INVITERS", _font(50), phase)
-        d.text((50, 98), f"{guild.name}  •  li invita aktar howa l-awwal",
+        d.text((50, 98), f"{guild_name}  •  li invita aktar howa l-awwal",
                font=_font(24, False), fill=GREY)
         if not rows:
             d.text((48, 190), "Ba9i ta wahed ma invita. Share invite link dyalek!",
                    font=_font(28, False), fill=GREY)
         for i, (uid, total, joined, left, bonus) in enumerate(rows):
             y = 150 + i * row_h
-            member = guild.get_member(uid)
-            name = member.display_name[:22] if member else f"User {uid}"
+            name = names[uid][:22] if names.get(uid) else f"User {uid}"
             colour = medals[i] if i < 3 else (70, 62, 104)
             # 3D card: shadow + face + gold edge for #1
             d.rounded_rectangle((42, y + 8, W - 36, y + row_h - 8),
@@ -325,13 +350,20 @@ async def banner_image(bot, guild):
         mood_text = f"GOGO {emoji} {mood} · energy {energy}/100"
     except Exception:
         pass
-    frames = []
     icon_png = None
     if guild.icon is not None:
         try:
             icon_png = await guild.icon.with_size(256).read()
         except Exception:
             icon_png = None
+    return await asyncio.to_thread(
+        _banner_render, guild.name, guild.member_count or 0,
+        icon_png, sky, label, mood_text)
+
+
+def _banner_render(guild_name, member_count, icon_png, sky, label, mood_text):
+    W, H = 1200, 480
+    frames = []
     for f in range(12):
         phase = f / 12
         img = _gradient(W, H, phase)
@@ -344,11 +376,11 @@ async def banner_image(bot, guild):
         _confetti(d, W, H, phase, seed=5, count=40)
         av = _circle(icon_png, 150, ring=GOLD, ring_width=5)
         img.paste(av, (70, 150), av)
-        _shine_text(img, (260, 150), guild.name[:24], _font(72), phase)
+        _shine_text(img, (260, 150), guild_name[:24], _font(72), phase)
         d.text((264, 240), label, font=_font(34), fill=GOLD)
         if mood_text:
             d.text((264, 296), mood_text, font=_font(28, False), fill=WHITE)
-        d.text((264, 344), f"{guild.member_count or 0} members · HERMANOS COMMUNITY",
+        d.text((264, 344), f"{member_count} members · HERMANOS COMMUNITY",
                font=_font(24, False), fill=GREY)
         frames.append(img.convert("P", palette=Image.ADAPTIVE, colors=128))
     return _save_gif(frames, duration=110)
