@@ -158,7 +158,7 @@ def _key(bot, guild):
 
 _slow = {}                 # model -> time until which it is skipped (it timed out / overloaded)
 _no_think = set()          # models that refuse the thinkingConfig setting
-CONNECT_TIMEOUT, READ_TIMEOUT, TOTAL_BUDGET = 8, 25, 70
+CONNECT_TIMEOUT, READ_TIMEOUT, TOTAL_BUDGET = 5, 12, 35   # adam: replies must be fast
 
 
 def _call_model(model, key, system, question, max_tokens, low_thinking):
@@ -221,8 +221,8 @@ def _llm(key, system, question, max_tokens=2500):
             assistant._dead_key_until[hash(key)] = time.time() + 1800
             print("[gogo-ai] API key is dead - replace GEMINI_API_KEY in host Environnement/.env and restart")
             return assistant._groq(system, question, True)
-        if status == "timeout":
-            _slow[model] = time.time() + 300
+        if status in ("timeout", "http"):
+            _slow[model] = time.time() + 600
             print(f"[gogo-ai] {model}: too slow (>{READ_TIMEOUT}s), I skip it for 5 minutes and use the next model")
     return assistant._groq(system, question, True)   # all Gemini failed
 

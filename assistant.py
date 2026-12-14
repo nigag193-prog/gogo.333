@@ -48,7 +48,8 @@ DANGEROUS = ("administrator", "manage_guild", "manage_roles", "manage_channels",
              "view_audit_log", "move_members", "mute_members", "deafen_members", "view_guild_insights")
 
 _last_ask = {}   # (guild, user) -> timestamp
-_dead_key_until = {}   # hash(key) -> timestamp; a 401/403 key stays dead, don't retry every model/call
+_dead_key_until = {}
+_slow_until = {}   # model -> time; 503/timeout models are skipped 10 min   # hash(key) -> timestamp; a 401/403 key stays dead, don't retry every model/call
 
 
 # ------------------------------------------------------------ database
@@ -207,7 +208,7 @@ def _groq(system, question, as_json=False):
         r = requests.post("https://api.groq.com/openai/v1/chat/completions",
                           headers={"Authorization": f"Bearer {gkey}",
                                    "content-type": "application/json"},
-                          json=body, timeout=30)
+                          json=body, timeout=15)
         if r.status_code != 200:
             print(f"[gogo-ai] groq: HTTP {r.status_code} - {r.text[:200]}")
             return None
@@ -228,6 +229,8 @@ def _gemini(key, system, question, as_json=False):
     if not key or _dead_key_until.get(hash(key), 0) > time.time():
         return _groq(system, question, as_json)   # dead/no key: backup AI
     for model in MODELS:
+        if _slow_until.get(model, 0) > time.time():
+            continue                    # overloaded recently: don't wait on it
         try:
             r = requests.post(
                 GEMINI_URL.format(model=model),
@@ -238,7 +241,7 @@ def _gemini(key, system, question, as_json=False):
                     "generationConfig": ({"maxOutputTokens": 4096, "responseMimeType": "application/json"}
                                          if as_json else {"maxOutputTokens": 2048}),
                 },
-                timeout=30)
+                timeout=15)
             if r.status_code != 200:
                 try:
                     msg = r.json()["error"]["message"][:200]
@@ -253,6 +256,8 @@ def _gemini(key, system, question, as_json=False):
                     _dead_key_until[hash(key)] = time.time() + 1800
                     print("[gogo-ai] API key is dead - replace GEMINI_API_KEY in host Environnement/.env and restart")
                     return _groq(system, question, as_json)
+                if r.status_code in (429, 500, 502, 503):
+                    _slow_until[model] = time.time() + 600
                 continue                      # retired / quota: try the next model
             data = r.json()
             cand = (data.get("candidates") or [{}])[0]
