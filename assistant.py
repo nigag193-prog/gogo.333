@@ -172,15 +172,33 @@ async def _build_context(guild):
     return "\n".join(lines)[:6000]
 
 
+def _env(name, default=""):
+    """Env var, falling back to the .env file next to this module.
+
+    The bot never loads .env into os.environ (run_bot.load_var and every
+    other module read the file themselves), so os.getenv alone would miss
+    a key put in the .env file instead of the host Environnement tab.
+    """
+    val = os.environ.get(name, "").strip()
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+    if not val and os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line.startswith(name + "="):
+                    val = line.split("=", 1)[1].strip().strip('"').strip("'")
+    return val or default
+
+
 def _groq(system, question, as_json=False):
     """Free backup AI (Groq, no card): used when every Gemini model fails
     (503 high demand / dead key). Needs GROQ_API_KEY in .env/Environnement;
     without it this quietly does nothing."""
-    gkey = os.getenv("GROQ_API_KEY", "").strip()
+    gkey = _env("GROQ_API_KEY")
     if not gkey:
         return None
     try:
-        body = {"model": os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile"),
+        body = {"model": _env("GROQ_MODEL", "llama-3.3-70b-versatile"),
                 "messages": [{"role": "system", "content": system},
                              {"role": "user", "content": question}],
                 "max_tokens": 4096 if as_json else 2048}
