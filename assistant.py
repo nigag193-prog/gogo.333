@@ -200,7 +200,7 @@ def _groq(system, question, as_json=False):
     if not gkey:
         return None
     try:
-        body = {"model": _env("GROQ_MODEL", "llama-3.3-70b-versatile"),
+        body = {"model": _env("GROQ_MODEL", "openai/gpt-oss-20b"),
                 "messages": [{"role": "system", "content": system},
                              {"role": "user", "content": question}],
                 "max_tokens": 4096 if as_json else 2048}
