@@ -49,7 +49,8 @@ DANGEROUS = ("administrator", "manage_guild", "manage_roles", "manage_channels",
 
 _last_ask = {}   # (guild, user) -> timestamp
 _dead_key_until = {}
-_slow_until = {}   # model -> time; 503/timeout models are skipped 10 min   # hash(key) -> timestamp; a 401/403 key stays dead, don't retry every model/call
+_slow_until = {}   # model -> time; 503/timeout models are skipped 10 min
+_no_think = set()  # models that refuse thinkingConfig (retry without it, like owner_ai)   # hash(key) -> timestamp; a 401/403 key stays dead, don't retry every model/call
 
 
 # ------------------------------------------------------------ database
@@ -231,22 +232,42 @@ def _gemini(key, system, question, as_json=False):
     for model in MODELS:
         if _slow_until.get(model, 0) > time.time():
             continue                    # overloaded recently: don't wait on it
-        try:
-            r = requests.post(
-                GEMINI_URL.format(model=model),
-                headers={"x-goog-api-key": key, "content-type": "application/json"},
-                json={
-                    "systemInstruction": {"parts": [{"text": system}]},
-                    "contents": [{"role": "user", "parts": [{"text": question}]}],
-                    "generationConfig": ({"maxOutputTokens": 4096, "responseMimeType": "application/json"}
-                                         if as_json else {"maxOutputTokens": 2048}),
-                },
-                timeout=15)
+        # Gemini 3.x "thinking" is the main reply delay (owner_ai already
+        # forces it low); Ask GOGO was missing it, so answers stayed slow
+        # even with the lite model first. Retry once without it if a model
+        # refuses the setting.
+        for low_thinking in (True, False):
+            gen = ({"maxOutputTokens": 4096, "responseMimeType": "application/json"}
+                   if as_json else {"maxOutputTokens": 2048})
+            if low_thinking and model.startswith("gemini-3") and model not in _no_think:
+                gen["thinkingConfig"] = {"thinkingLevel": "low"}
+            try:
+                r = requests.post(
+                    GEMINI_URL.format(model=model),
+                    headers={"x-goog-api-key": key, "content-type": "application/json"},
+                    json={
+                        "systemInstruction": {"parts": [{"text": system}]},
+                        "contents": [{"role": "user", "parts": [{"text": question}]}],
+                        "generationConfig": gen,
+                    },
+                    timeout=15)
+            except requests.exceptions.Timeout:
+                # a hanging model must be skipped too, not retried 15 s on
+                # every question (only HTTP 503 was skipped before)
+                _slow_until[model] = time.time() + 600
+                print(f"[gogo-ai] {model}: timeout, skipped 10 min")
+                break
+            except Exception as e:
+                print(f"[gogo-ai] {model}: {type(e).__name__}: {e}")
+                break
             if r.status_code != 200:
                 try:
                     msg = r.json()["error"]["message"][:200]
                 except Exception:
                     msg = r.text[:200]
+                if r.status_code == 400 and "thinking" in msg.lower() and "thinkingConfig" in gen:
+                    _no_think.add(model)
+                    continue            # retry this model without thinkingConfig
                 print(f"[gogo-ai] {model}: HTTP {r.status_code} - {msg}")
                 if r.status_code in (401, 403):
                     # The KEY is dead (deleted/disabled service account):
@@ -258,7 +279,7 @@ def _gemini(key, system, question, as_json=False):
                     return _groq(system, question, as_json)
                 if r.status_code in (429, 500, 502, 503):
                     _slow_until[model] = time.time() + 600
-                continue                      # retired / quota: try the next model
+                break                         # retired / quota: try the next model
             data = r.json()
             cand = (data.get("candidates") or [{}])[0]
             parts = (cand.get("content") or {}).get("parts") or []
@@ -267,8 +288,7 @@ def _gemini(key, system, question, as_json=False):
                 return text
             print(f"[gogo-ai] {model}: empty answer (finishReason={cand.get('finishReason')}, "
                   f"promptFeedback={data.get('promptFeedback')})")
-        except Exception as e:
-            print(f"[gogo-ai] {model}: {type(e).__name__}: {e}")
+            break
     return _groq(system, question, as_json)   # all Gemini failed (503...)
 
 

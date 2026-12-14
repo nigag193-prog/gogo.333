@@ -48,13 +48,13 @@ def _norm(v):
     return [x / n for x in v]
 
 
-def embed(key, texts, task="RETRIEVAL_DOCUMENT"):
+def embed(key, texts, task="RETRIEVAL_DOCUMENT", timeout=40):
     """list of normalised vectors, or None if the API fails"""
     out = []
     try:
         for i in range(0, len(texts), 50):
             batch = texts[i:i + 50]
-            r = requests.post(EMB_URL, headers={"x-goog-api-key": key, "content-type": "application/json"}, timeout=40,
+            r = requests.post(EMB_URL, headers={"x-goog-api-key": key, "content-type": "application/json"}, timeout=timeout,
                               json={"requests": [{"model": "models/gemini-embedding-001",
                                                   "content": {"parts": [{"text": t[:2000]}]},
                                                   "taskType": task, "outputDimensionality": 768} for t in batch]})
@@ -187,7 +187,7 @@ def search(guild, query, key=None, k=5):
         ck = (key[-6:], query)
         qv = _qcache.get(ck)
         if qv is None:
-            res = embed(key, [query], "RETRIEVAL_QUERY")
+            res = embed(key, [query], "RETRIEVAL_QUERY", timeout=4)
             qv = res[0] if res else None
             if qv:
                 if len(_qcache) > 300:
