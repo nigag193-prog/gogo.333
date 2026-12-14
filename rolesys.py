@@ -105,6 +105,16 @@ def init_tables(conn):
         "CREATE TABLE IF NOT EXISTS role_requests("
         "guild INTEGER, user INTEGER, role INTEGER, ts REAL)"
     )
+    # Warn-cycle stage, persisted: stripped=1 once the first 3 warns have
+    # stripped the member to Member-only, so the NEXT 3 ban. Without this
+    # a brand-new member who never had roles was banned on his first 3
+    # warns, skipping the strip stage. reset_ts persists the same-burst
+    # guard across restarts too.
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS warn_cycle("
+        "guild INTEGER, user INTEGER, stripped INTEGER DEFAULT 0, "
+        "reset_ts REAL DEFAULT 0, PRIMARY KEY(guild, user))"
+    )
     conn.commit()
 
 
@@ -214,6 +224,7 @@ def _looks_like_insult(content):
 _own_warn_changes = {}   # (guild, user, role_id) -> expiry: warn removals the bot itself made
 _warn_locks = {}         # (guild, user) -> asyncio.Lock: one insult at a time per member
 _warn_cycle_reset = {}   # (guild, user) -> epoch of the last strip/ban cycle reset
+_warn_audit_warned = False
 
 
 def _mark_own_warn(guild_id, user_id, role_ids):
@@ -254,6 +265,27 @@ def _member_role(guild):
 def _reset_warns(bot, guild, user_id):
     bot.db.conn.execute("DELETE FROM warns WHERE guild=? AND user=?",
                         (guild.id, user_id))
+    bot.db.conn.commit()
+
+
+def _cycle_state(bot, guild, user_id):
+    """(stripped, reset_ts) for the warn cycle; (0, 0) if never stripped."""
+    try:
+        row = bot.db.conn.execute(
+            "SELECT stripped, reset_ts FROM warn_cycle WHERE guild=? AND user=?",
+            (guild.id, user_id)).fetchone()
+    except Exception:
+        return 0, 0
+    return (int(row[0] or 0), float(row[1] or 0)) if row else (0, 0)
+
+
+def _set_cycle(bot, guild, user_id, stripped, reset_ts=None):
+    bot.db.conn.execute(
+        "INSERT INTO warn_cycle(guild, user, stripped, reset_ts) VALUES(?,?,?,?) "
+        "ON CONFLICT(guild, user) DO UPDATE SET stripped=excluded.stripped, "
+        "reset_ts=excluded.reset_ts",
+        (guild.id, user_id, int(stripped),
+         time.time() if reset_ts is None else reset_ts))
     bot.db.conn.commit()
 
 
@@ -367,7 +399,9 @@ async def _anti_insult_locked(bot, message, guild, member):
     # Messages sent before the last strip (same burst) must not count
     # toward the next cycle: 6 rapid insults would otherwise ban the
     # member before he ever saw the first punishment.
-    reset_at = _warn_cycle_reset.get((guild.id, member.id), 0)
+    stripped_before, reset_at = _cycle_state(bot, guild, member.id)
+    reset_at = max(reset_at,
+                   _warn_cycle_reset.get((guild.id, member.id), 0))
     created = getattr(message, "created_at", None)
     if created is not None and created.timestamp() <= reset_at:
         return True
@@ -388,8 +422,11 @@ async def _anti_insult_locked(bot, message, guild, member):
             _mark_own_warn(guild.id, member.id, [r.id for r in warn_roles])
             if warn_roles:
                 await member.remove_roles(*warn_roles, reason="warn cycle reset")
-            if not counting:
-                # only Member left: nothing more to strip -> ban
+            if not counting and stripped_before:
+                # already stripped once and still only Member: ban.
+                # (stripped_before is required: a new member with no roles
+                # yet must get the strip stage first, not an instant ban
+                # on his first 3 warns.)
                 await member.ban(reason="3 warns again with only Member role: "
                                         "insulting server/owner/bot",
                                  delete_message_seconds=0)
@@ -397,6 +434,7 @@ async def _anti_insult_locked(bot, message, guild, member):
                         "roles, w 3awd sab w khda 3 warnat akhrin.")
                 _reset_warns(bot, guild, member.id)
                 _warn_cycle_reset[(guild.id, member.id)] = time.time()
+                _set_cycle(bot, guild, member.id, 0)
                 await message.channel.send(text)
                 await bot.event_log(guild, "mod", "🔨 Ban (warn cycle)",
                                     f"{member.mention} — insulting the {target}",
@@ -408,6 +446,7 @@ async def _anti_insult_locked(bot, message, guild, member):
                 await member.add_roles(member_role, reason="Warn 3/3")
             _reset_warns(bot, guild, member.id)
             _warn_cycle_reset[(guild.id, member.id)] = time.time()
+            _set_cycle(bot, guild, member.id, 1)
         except discord.HTTPException as e:
             # Warns stay at 3 so the next insult retries the punishment
             # instead of the cycle silently resetting for free.
@@ -461,6 +500,18 @@ async def warn_guard(bot, before, after):
             if _own_warn_changes.pop((guild.id, after.id, r.id), 0) > now]
     if len(mine) == len(removed):
         return                          # the bot itself (escalation/reset)
+    me = getattr(guild, "me", None)
+    if me is not None and not me.guild_permissions.view_audit_log:
+        # Without View Audit Log we cannot tell the owner from a griefer;
+        # restoring blindly would block adam himself. Pause + warn once,
+        # same as the XP role guards in bot.py.
+        global _warn_audit_warned
+        if not _warn_audit_warned:
+            _warn_audit_warned = True
+            bot.log("[warn] CANNOT read the audit log in "
+                    f"{guild.name}: give GOGO the View Audit Log permission. "
+                    "Warn role guard is paused until then.")
+        return
     # Only a FRESH audit entry counts: the newest entry for this member
     # can be an older role change (e.g. the bot granting Warn 2), and
     # trusting it would let a staff removal slip through or block the
@@ -485,6 +536,7 @@ async def warn_guard(bot, before, after):
     exec_member = guild.get_member(executor.id) if executor else None
     if _is_owner_founder(guild, exec_member):
         _reset_warns(bot, guild, after.id)
+        _set_cycle(bot, guild, after.id, 0, reset_ts=0)
         bot.log(f"[warn] {executor} removed warn from {after}: reset to zero")
         return
     # not allowed: restore the warn role
