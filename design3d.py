@@ -62,23 +62,22 @@ def _circle(png, size, ring=None, ring_width=None):
 
 
 def _gradient(w, h, phase):
-    """Animated diagonal gradient, purple -> pink -> gold hues."""
-    img = Image.new("RGB", (w, h), BG)
+    """Animated diagonal gradient, purple -> pink -> gold hues.
+    Rendered small then upscaled: the pixel loop at full size froze
+    the whole bot for 10+ seconds (heartbeat blocked, adam's log)."""
+    sw, sh = max(2, w // 8), max(2, h // 8)
+    img = Image.new("RGB", (sw, sh), BG)
     px = img.load()
     stops = [(24, 18, 44), (52, 28, 84), (84, 36, 96), (40, 26, 60)]
-    for y in range(0, h, 4):
-        for x in range(0, w, 4):
-            t = ((x / w) * 0.7 + (y / h) * 0.5 + phase * 0.35) % 1.0
+    for y in range(sh):
+        for x in range(sw):
+            t = ((x / sw) * 0.7 + (y / sh) * 0.5 + phase * 0.35) % 1.0
             seg = t * (len(stops) - 1)
             i = min(len(stops) - 2, int(seg))
             f = seg - i
-            c = tuple(int(stops[i][k] + (stops[i + 1][k] - stops[i][k]) * f)
-                      for k in range(3))
-            for dy in range(4):
-                for dx in range(4):
-                    if x + dx < w and y + dy < h:
-                        px[x + dx, y + dy] = c
-    return img
+            px[x, y] = tuple(int(stops[i][k] + (stops[i + 1][k] - stops[i][k]) * f)
+                             for k in range(3))
+    return img.resize((w, h), Image.BILINEAR)
 
 
 def _shine_text(img, xy, text, font, phase, base=WHITE):
