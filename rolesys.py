@@ -187,6 +187,7 @@ def _set_warn_role(guild, member, level):
     async def apply():
         for role in roles:
             if role and role in member.roles and role != target:
+                _mark_own_warn(guild.id, member.id, [role.id])
                 try:
                     await member.remove_roles(role, reason="warning escalation")
                 except discord.HTTPException:
@@ -210,7 +211,22 @@ def _looks_like_insult(content):
     return obvious
 
 
-_own_warn_changes = set()   # (guild, user) the bot itself is changing warn roles for
+_own_warn_changes = {}   # (guild, user, role_id) -> expiry: warn removals the bot itself made
+_warn_locks = {}         # (guild, user) -> asyncio.Lock: one insult at a time per member
+_warn_cycle_reset = {}   # (guild, user) -> epoch of the last strip/ban cycle reset
+
+
+def _mark_own_warn(guild_id, user_id, role_ids):
+    for rid in role_ids:
+        _own_warn_changes[(guild_id, user_id, rid)] = time.time() + 60
+
+
+def _is_auto_role(role):
+    """Roles GOGO re-grants by itself (XP ladder / HR XP on restart sweep
+    and level-up, Voice Ghost): they must not count as 'roles the owner
+    gave back', or the ban stage of the warn cycle can never happen."""
+    return (role.name.startswith("⭐ Level ") or role.name == "⭐ HR XP"
+            or role.name == "👻 Ghost")
 
 
 def _is_owner_founder(guild, member):
@@ -223,10 +239,16 @@ def _is_owner_founder(guild, member):
 
 
 def _member_role(guild):
+    fallback = None
     for r in guild.roles:
-        if "member" in r.name.casefold() and not r.managed:
+        if r.managed:
+            continue
+        label = re.sub(r"^[^\w]+", "", r.name).strip().casefold()
+        if label == "member":
             return r
-    return None
+        if fallback is None and "member" in r.name.casefold():
+            fallback = r
+    return fallback
 
 
 def _reset_warns(bot, guild, user_id):
@@ -254,11 +276,35 @@ async def _classify_insult(bot, message):
         "'bot' (insults GOGO the bot), 'staff' (insults admins/mods), "
         "'member' (insults a normal member only), 'none' (no insult). "
         'Reply ONLY JSON: {"insult": true/false, "target": "..."}')
+    def _who(m):
+        if m is None:
+            return "unknown"
+        if m.id == guild.owner_id:
+            kind = "server owner"
+        elif m.id == guild.me.id:
+            kind = "GOGO the bot"
+        elif _is_owner_founder(guild, m):
+            kind = "owner/founder"
+        elif getattr(getattr(m, "guild_permissions", None),
+                     "manage_messages", False):
+            kind = "staff"
+        else:
+            kind = "normal member"
+        return f"{m.display_name} ({kind})"
+
+    lines = [f"Author: {_who(message.author)}",
+             f"Message: {message.content[:500]}"]
+    if message.mentions:
+        lines.append("Mentions: " + ", ".join(_who(m) for m in message.mentions))
+    ref = getattr(getattr(message, "reference", None), "resolved", None)
+    if ref is not None and getattr(ref, "author", None) is not None:
+        lines.append(f"Replying to {_who(ref.author)} who said: "
+                     f"{(ref.content or '')[:200]}")
     try:
         import assistant
         raw = await asyncio.to_thread(
             assistant._gemini, getattr(bot, "ai_key", None), system,
-            message.content[:500], True)
+            "\n".join(lines), True)
         data = json.loads(re.sub(r"^```(?:json)?|```$", "", (raw or "").strip(),
                                  flags=re.I).strip())
         if data.get("insult") and data.get("target") in (
@@ -305,6 +351,12 @@ async def anti_insult(bot, message):
         return False
     if not _might_be_server_insult(message):
         return False
+    lock = _warn_locks.setdefault((guild.id, member.id), asyncio.Lock())
+    async with lock:
+        return await _anti_insult_locked(bot, message, guild, member)
+
+
+async def _anti_insult_locked(bot, message, guild, member):
     target = await _classify_insult(bot, message)
     if target in ("none", "member"):
         return False                    # normal member banter: allowed
@@ -312,6 +364,13 @@ async def anti_insult(bot, message):
         await message.delete()
     except discord.HTTPException:
         pass
+    # Messages sent before the last strip (same burst) must not count
+    # toward the next cycle: 6 rapid insults would otherwise ban the
+    # member before he ever saw the first punishment.
+    reset_at = _warn_cycle_reset.get((guild.id, member.id), 0)
+    created = getattr(message, "created_at", None)
+    if created is not None and created.timestamp() <= reset_at:
+        return True
     bot.db.add_warn(guild.id, member.id, f"insulting the {target}")
     count = _warn_count(bot, guild, member.id)
     member_role = _member_role(guild)
@@ -320,43 +379,50 @@ async def anti_insult(bot, message):
                   if not r.is_default() and not r.managed
                   and r.name not in WARN_ROLE_NAMES
                   and r != member_role and r < guild.me.top_role]
-        _reset_warns(bot, guild, member.id)
-        _own_warn_changes.add((guild.id, member.id))
+        # Only real roles count for strip-vs-ban; XP/Ghost roles come back
+        # by themselves (restart sweep, level-up), so counting them would
+        # make the ban stage unreachable.
+        counting = [r for r in others if not _is_auto_role(r)]
         try:
             warn_roles = [r for r in member.roles if r.name in WARN_ROLE_NAMES]
+            _mark_own_warn(guild.id, member.id, [r.id for r in warn_roles])
             if warn_roles:
                 await member.remove_roles(*warn_roles, reason="warn cycle reset")
-            if not others:
+            if not counting:
                 # only Member left: nothing more to strip -> ban
                 await member.ban(reason="3 warns again with only Member role: "
                                         "insulting server/owner/bot",
                                  delete_message_seconds=0)
                 text = (f"🔨 {member.mention} tbana. Khda 3 warnat, thhaydo lih "
                         "roles, w 3awd sab w khda 3 warnat akhrin.")
+                _reset_warns(bot, guild, member.id)
+                _warn_cycle_reset[(guild.id, member.id)] = time.time()
                 await message.channel.send(text)
                 await bot.event_log(guild, "mod", "🔨 Ban (warn cycle)",
                                     f"{member.mention} — insulting the {target}",
                                     0xE74C3C)
                 return True
-            await member.remove_roles(*others, reason="Warn 3/3: roles stripped")
+            if others:
+                await member.remove_roles(*others, reason="Warn 3/3: roles stripped")
             if member_role and member_role not in member.roles:
                 await member.add_roles(member_role, reason="Warn 3/3")
+            _reset_warns(bot, guild, member.id)
+            _warn_cycle_reset[(guild.id, member.id)] = time.time()
         except discord.HTTPException as e:
-            bot.log(f"[warn] strip/ban failed for {member}: {e}")
-        finally:
-            _own_warn_changes.discard((guild.id, member.id))
+            # Warns stay at 3 so the next insult retries the punishment
+            # instead of the cycle silently resetting for free.
+            bot.log(f"[warn] strip/ban failed for {member}: {e} "
+                    "(is the GOGO role above his roles?)")
+            return True
         text = (f"⚠️ {member.mention} smhli walakin wsalti **3 warnat**, "
                 "hayadt lik ga3 roles w b9at lik ghir **Member** bach "
                 "t-t3allem ma tsabch. Warnat rj3o zero, walakin ila 3awdti "
                 "sabiti w khditi 3 warnat akhrin ghadi **t-tbana** 🔨")
     else:
-        _own_warn_changes.add((guild.id, member.id))
         try:
             await _set_warn_role(guild, member, count)()
         except Exception:
             pass
-        finally:
-            _own_warn_changes.discard((guild.id, member.id))
         if target == "owner":
             text = (f"👑 {member.mention} jma3 kark, ma tsabch **Owner** "
                     f"wala ghadi t-tbana. Hadi **Warn {count}/3**.")
@@ -388,18 +454,32 @@ async def warn_guard(bot, before, after):
     guild = after.guild
     removed = [r for r in before.roles
                if r not in after.roles and r.name in WARN_ROLE_NAMES]
-    if not removed or (guild.id, after.id) in _own_warn_changes:
+    if not removed:
         return
-    await asyncio.sleep(2)              # let the audit log catch up
+    now = time.time()
+    mine = [r for r in removed
+            if _own_warn_changes.pop((guild.id, after.id, r.id), 0) > now]
+    if len(mine) == len(removed):
+        return                          # the bot itself (escalation/reset)
+    # Only a FRESH audit entry counts: the newest entry for this member
+    # can be an older role change (e.g. the bot granting Warn 2), and
+    # trusting it would let a staff removal slip through or block the
+    # owner. Retry a few times while the audit log catches up.
     executor = None
-    try:
-        async for entry in guild.audit_logs(
-                limit=5, action=discord.AuditLogAction.member_role_update):
-            if entry.target and entry.target.id == after.id:
-                executor = entry.user
-                break
-    except discord.HTTPException:
-        pass
+    for _attempt in range(3):
+        await asyncio.sleep(2)
+        try:
+            async for entry in guild.audit_logs(
+                    limit=20, action=discord.AuditLogAction.member_role_update):
+                if (entry.target and entry.target.id == after.id
+                        and (discord.utils.utcnow() - entry.created_at)
+                        .total_seconds() < 20):
+                    executor = entry.user
+                    break
+        except discord.HTTPException:
+            pass
+        if executor is not None:
+            break
     if executor is not None and executor.id == guild.me.id:
         return                          # the bot itself (cycle reset)
     exec_member = guild.get_member(executor.id) if executor else None
@@ -408,7 +488,6 @@ async def warn_guard(bot, before, after):
         bot.log(f"[warn] {executor} removed warn from {after}: reset to zero")
         return
     # not allowed: restore the warn role
-    _own_warn_changes.add((guild.id, after.id))
     try:
         await after.add_roles(*removed, reason="warn role protected: "
                                                "only Owner/Founder may remove")
@@ -420,8 +499,6 @@ async def warn_guard(bot, before, after):
             0xE67E22)
     except discord.HTTPException:
         pass
-    finally:
-        _own_warn_changes.discard((guild.id, after.id))
 
 
 def _is_prefix_command(content):
