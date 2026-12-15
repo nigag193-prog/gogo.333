@@ -722,7 +722,8 @@ def main():
                            ("gogolife", "Voice Ghost, anniversaries, daily question (/gogo-quiz)"),
                            ("brain", "GOGO Brain: /brain, /brain-server, /brain-predict"),
                            ("servermemory", "Server memories + mediator: /memories, /memory-add"),
-                           ("design3d", "3D design: animated dashboard/podium, /banner")):
+                           ("design3d", "3D design: animated dashboard/podium, /banner"),
+                           ("adhkar", "/adhkar setup #channel (adhan + adhkar + Quran)")):
         try:
             __import__(mod_name).register(bot)
             print(f"[{mod_name}] ready: {hint}")
