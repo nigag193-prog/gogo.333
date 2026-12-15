@@ -948,8 +948,31 @@ async def build_steps(bot, message, data, known):
             new_col = hex_colour(a.get("color"))
             if not (add_p or rem_p or new_name or new_col):
                 errors.append("Nothing to change on that role."); continue
+            # adam 2026-12-15: private GOGO chats must stay private. Removing
+            # manage_threads alone does NOT hide them from a role that has
+            # administrator, nor from a channel overwrite that re-allows it,
+            # so say so in the plan BEFORE he says "ah" instead of letting
+            # the test look like it failed.
+            warns = []
+            if "manage_threads" in rem_p:
+                if role.permissions.administrator and "administrator" not in rem_p:
+                    warns.append("⚠️ 3andha **administrator**: ghadi tb9a tchouf private threads "
+                                 "wakha hayadna manage_threads — khassek thhayad administrator "
+                                 "tani ila bghiti tsadha b sah")
+                elif not role.permissions.manage_threads:
+                    warns.append("⚠️ ma 3andhach manage_threads deja: li kay-khaliha tchouf "
+                                 "private threads howa administrator wla overwrite f channel")
+                try:
+                    _ch_id = (bot.gcfg(g).get("assistant") or {}).get("channel_id")
+                    _ch = g.get_channel(_ch_id) if _ch_id else None
+                    if _ch is not None and (_ch.overwrites_for(role).manage_threads is True
+                                            or _ch.overwrites_for(g.default_role).manage_threads is True):
+                        warns.append(f"⚠️ kayn overwrite f #{_ch.name} kay-3ti manage_threads: "
+                                     "ghadi tb9a tchouf private threads wakha hayadnaha men role")
+                except Exception:
+                    pass
 
-            async def run(role=role, add_p=add_p, rem_p=rem_p, new_name=new_name, new_col=new_col):
+            async def run(role=role, add_p=add_p, rem_p=rem_p, new_name=new_name, new_col=new_col, warns=warns):
                 perms = discord.Permissions(role.permissions.value)
                 perms.update(**{p: True for p in add_p}, **{p: False for p in rem_p})
                 kw = {"permissions": perms}
@@ -962,10 +985,11 @@ async def build_steps(bot, message, data, known):
                 add_undo(f"restore the role {old['name']}", lambda: role.edit(reason="undo", **old))
                 bits = ([f"name → {new_name}"] if new_name else []) + ([f"+{', '.join(add_p)}"] if add_p else []) \
                     + ([f"-{', '.join(rem_p)}"] if rem_p else []) + (["color"] if new_col is not None else [])
-                return f"✅ {role.mention}: " + "; ".join(bits)
+                return f"✅ {role.mention}: " + "; ".join(bits) + ("\n" + "\n".join(warns) if warns else "")
             bits = ([f"+{', '.join(add_p)}"] if add_p else []) + ([f"-{', '.join(rem_p)}"] if rem_p else []) \
                 + ([f"name -> {new_name}"] if new_name else []) + (["color"] if new_col is not None else [])
-            steps.append({"desc": f"edit role {role.name}: " + "; ".join(bits),
+            steps.append({"desc": f"edit role {role.name}: " + "; ".join(bits)
+                          + ("\n  " + "\n  ".join(warns) if warns else ""),
                           "confirm": bool(set(add_p) & DANGEROUS_PERMS), "run": run})
         elif t == "protect_role":
             role, _sugg = find_role(g, a.get("role"))
