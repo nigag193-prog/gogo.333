@@ -1348,9 +1348,12 @@ async def owner_command(bot, message, text, in_gogo):
     return True
 
 
-_YES = ("ah", "ahh", "ah hadchi", "ah hadchi li 9sadt", "ah dirhom", "ah dirha", "ah kammel", "yes", "oui", "ok", "wakha", "dirhom", "dirha", "kammel",
-        "اه", "ايه", "إيه", "نعم", "✅")
-_NO = ("la", "la la", "la 7bes", "no", "non", "7bes", "safi la", "لا", "❌")
+_YES = ("ah", "ahh", "ah hadchi", "ah hadchi li 9sadt", "ah hadchi li bghit", "hadchi li 9sadt", "hadchi li bghit",
+        "ah howa hadchi", "howa hadchi", "ah dirhom", "ah dirha", "ah dir", "ah kammel", "ah safi", "ah mzyan",
+        "yes", "oui", "ok", "wakha", "wakha dirhom", "dirhom", "dirha", "dir", "kammel", "safi dirhom", "safi dirha",
+        "yallah", "yallah dirhom", "mzyan dirhom", "nadi dirhom",
+        "اه", "ايه", "إيه", "نعم", "✅", "✅ ah")
+_NO = ("la", "la la", "la 7bes", "la ma dirch", "ma dirch", "no", "non", "7bes", "hbes", "safi la", "لا", "❌")
 
 
 async def handle(bot, message):
@@ -1362,7 +1365,7 @@ async def handle(bot, message):
         pend = _PENDING.get(pend_key)
         if pend:
             raw = re.sub(r"<@!?\d+>", "", message.content or "")
-            low = NAME_RE.sub("", raw, count=1).strip().lower().strip("!.، ")
+            low = re.sub(r"\s+", " ", re.sub(r"[,;.!،؟?]+", " ", NAME_RE.sub("", raw, count=1).strip().lower())).strip()
             if low in _YES or low in _NO:
                 _PENDING.pop(pend_key, None)
                 if time.time() >= pend[0]:
