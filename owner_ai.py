@@ -43,7 +43,7 @@ KEY_FOR = None                       # run_bot sets this to its key_for(guild_id
 NO_PINGS = discord.AllowedMentions(everyone=False, roles=False, users=True, replied_user=False)
 HOOKS = []                           # async fn(bot, message) called for EVERY message (kb indexing, smartmod...)
 _last_cmd, _last_refuse = {}, {}
-_PENDING = {}   # (guild, channel, user) -> (expiry, steps) awaiting adam's 'ah'
+_PENDING = {}   # (guild, channel, user) -> (expiry, steps, token) awaiting adam's 'ah'; token makes each plan single-use
 
 NAME_RE = re.compile(r"^\s*(?:@?gogo|غوغو|قوقو)(?=[\s,:،!?-]|$)[\s,:،!?-]*", re.I)
 ADMIN_VERBS = re.compile(r"(warn|kick|\bban\b|timeout|\bmute\b|purge|hbat|habt|hayd|7ayd|tard|اطرد|طرد|حظر|تحذير|حيد|هبط|وارن)", re.I)
@@ -1253,7 +1253,7 @@ async def run_steps(steps, files=None, gid=None):
     return "\n".join(out)
 
 
-def confirm_view(guild, on_yes, timeout=120, yes_label="✅ Confirm", no_label="❌ Cancel"):
+def confirm_view(guild, on_yes, timeout=120, yes_label="✅ Confirm", no_label="❌ Cancel", on_no=None):
     view = discord.ui.View(timeout=timeout)
     yes = discord.ui.Button(label=yes_label, style=discord.ButtonStyle.danger)
     no = discord.ui.Button(label=no_label, style=discord.ButtonStyle.secondary)
@@ -1271,6 +1271,8 @@ def confirm_view(guild, on_yes, timeout=120, yes_label="✅ Confirm", no_label="
             await inter.response.send_message("Only the server owner can press this.", ephemeral=True)
             return
         view.stop()
+        if on_no is not None:
+            on_no()
         await inter.response.edit_message(content="Cancelled.", view=None)
 
     yes.callback, no.callback = yes_cb, no_cb
@@ -1320,11 +1322,21 @@ async def owner_command(bot, message, text, in_gogo):
                             **({"files": files[:3]} if files else {}))
         return True
     plan = "\n".join(("⚠️ " if s["confirm"] else "• ") + s["desc"] for s in steps)
-    _PENDING[(g.id, message.channel.id, message.author.id)] = (time.time() + 300, steps)
+    pend_key = (g.id, message.channel.id, message.author.id)
+    token = object()
+    _PENDING[pend_key] = (time.time() + 300, steps, token)
     async def _do():
-        _PENDING.pop((g.id, message.channel.id, message.author.id), None)
+        cur = _PENDING.get(pend_key)
+        if not cur or cur[2] is not token:
+            return "Sf deja t-dar wla t-lagha, ma ghadi n3awdouch."
+        _PENDING.pop(pend_key, None)
         return "Sf, dart dakchi li galti liya ✅\n" + await run_steps(steps, None, g.id)
-    view = confirm_view(g, _do, yes_label="✅ Ah, hadchi li 9sadt", no_label="❌ La")
+    def _cancel():
+        cur = _PENDING.get(pend_key)
+        if cur and cur[2] is token:
+            _PENDING.pop(pend_key, None)
+    view = confirm_view(g, _do, timeout=300, yes_label="✅ Ah, hadchi li 9sadt",
+                        no_label="❌ La", on_no=_cancel)
     await message.reply(
         f"Fhamt men message dyalek:\n{plan}\n\nWach hadchi li bghiti? "
         f"Goul **ah** wla klik ✅ w ghadi ndirhom.\n{err_text}".strip()[:1900],
@@ -1332,29 +1344,42 @@ async def owner_command(bot, message, text, in_gogo):
     return True
 
 
+_YES = ("ah", "ah hadchi", "ah hadchi li 9sadt", "yes", "oui", "dirhom", "kammel",
+        "اه", "ايه", "إيه", "نعم", "✅")
+_NO = ("la", "la la", "no", "non", "7bes", "safi la", "لا", "❌")
+
+
 async def handle(bot, message):
     if not message.guild or message.author.bot:
         return False
     g = message.guild
+    if is_owner(g, message.author):
+        pend_key = (g.id, message.channel.id, message.author.id)
+        pend = _PENDING.get(pend_key)
+        if pend:
+            raw = re.sub(r"<@!?\d+>", "", message.content or "")
+            low = NAME_RE.sub("", raw, count=1).strip().lower().strip("!.، ")
+            if low in _YES or low in _NO:
+                _PENDING.pop(pend_key, None)
+                if time.time() >= pend[0]:
+                    await message.reply("Fat lwa9t (5 d9aye9), ma dart walou. 3awd goul liya chno bghiti.",
+                                        allowed_mentions=NO_PINGS)
+                    return True
+                if low in _NO:
+                    await message.reply("Wakha, ma ghadi ndir walou. Goul liya chno bghiti b dabt.",
+                                        allowed_mentions=NO_PINGS)
+                    return True
+                results = await run_steps(pend[1], None, g.id)
+                await message.reply(("Sf, dart dakchi li galti liya ✅\n" + results)[:1900],
+                                    allowed_mentions=NO_PINGS)
+                return True
+            if time.time() >= pend[0]:
+                _PENDING.pop(pend_key, None)
     cfg = bot.gcfg(g).get("assistant") or {}
     is_for_bot, text, in_gogo = addressed(bot, message, cfg)
     if not is_for_bot or not text:
         return False
     if is_owner(g, message.author):
-        pend = _PENDING.get((g.id, message.channel.id, message.author.id))
-        low = text.strip().lower().strip("!. ")
-        if pend and time.time() < pend[0] and low in (
-                "ah", "ah hadchi", "ah hadchi li 9sadt", "yes", "oui", "dirhom", "kammel"):
-            _PENDING.pop((g.id, message.channel.id, message.author.id), None)
-            results = await run_steps(pend[1], None, g.id)
-            await message.reply(("Sf, dart dakchi li galti liya ✅\n" + results)[:1900],
-                                allowed_mentions=NO_PINGS)
-            return True
-        if pend and low in ("la", "la la", "no", "non", "7bes", "safi la"):
-            _PENDING.pop((g.id, message.channel.id, message.author.id), None)
-            await message.reply("Wakha, ma ghadi ndir walou. Goul liya chno bghiti b dabt.",
-                                allowed_mentions=NO_PINGS)
-            return True
         return await owner_command(bot, message, text, in_gogo)
     if looks_admin(message, bot):                      # a normal member asks for admin things
         k = (g.id, message.author.id)
