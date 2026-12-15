@@ -1002,6 +1002,10 @@ async def build_steps(bot, message, data, known):
                               ("send", "send_messages")):
                 if a.get(key) is not None:
                     changes[perm] = bool(a.get(key))
+            if "view_channel" in changes:
+                # seeing a channel without its history looks empty (adam
+                # 2026-12-15: logs channels visible but blank on his alt)
+                changes["read_message_history"] = changes["view_channel"]
             if not changes:
                 errors.append("Nothing to change: view/connect/send all empty."); continue
 
