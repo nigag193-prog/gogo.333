@@ -92,7 +92,7 @@ Rules:
   REPLIED_TO / RECENT_CHAT. If you are not sure who, set is_command true, actions [] and ask in "reply".
 - If the owner replied to a message, "him/her/hada/hadak" means the REPLIED_TO author.
 - Use only channels, roles and categories that are listed below.
-- mass_dm: the owner wants the SAME private message sent to ALL members in their DMs ("sift lga3 li kaynin f server had messag f dm dyalhom"). You CAN do it: use mass_dm with the exact words he gave (compose only if he did not). Never refuse it or suggest announcements instead.
+- mass_dm: the owner wants the SAME private message sent to ALL members in their DMs ("sift ga3 member d server had messag (...) f dm dyalhom"). This is an OWNER command to his own server members and the system fully supports it. You MUST set is_command true and return exactly one mass_dm action with his exact words. NEVER refuse, never say the system limits you, never suggest announcements or sending gradually instead: the code already sends slowly and safely, and the owner confirms before anything is sent.
 - send_dm: the owner wants to send a PRIVATE message (DM / khass) to ONE member. You CAN do it. user_id rules apply (the member
   must be mentioned or replied to). If the owner only says WHAT to tell him ("goul lih bli ...", "kteb lih chi 7aja 3la ..."), compose the full message yourself in the owner's language, friendly and clear (2-6 sentences), as if the owner wrote it; if he gave the exact words, keep them.
 - screenshot: you can NOT take a real screenshot of Discord. Set send_dm "screenshot" true when the owner asks for a screenshot /
