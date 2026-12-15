@@ -3,3 +3,4 @@ requests
 pillow
 PyNaCl
 davey
+imageio-ffmpeg
