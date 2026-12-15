@@ -31,7 +31,7 @@ import os
 import re
 import time
 from collections import defaultdict, deque
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 import discord
@@ -454,6 +454,123 @@ def _hook(bot, name, fn):
 
 
 # ---------------------------------------------------------------- register
+
+# --- channel guard + anti-raid (adam 2026-12-15, Route Himaya 2+3) ---------
+_own_channel_changes = set()
+_raid_hits = {}
+
+
+def _channel_allowed(bot, guild, user):
+    return role_remover_allowed(bot, guild, user)
+
+
+async def _channel_executor(guild, action, target_id):
+    await asyncio.sleep(1.5)
+    try:
+        async for e in guild.audit_logs(limit=8, action=action):
+            if (datetime.now(timezone.utc) - e.created_at).total_seconds() > 25:
+                break
+            if getattr(e.target, "id", None) == target_id:
+                return e.user
+    except discord.HTTPException:
+        pass
+    return None
+
+
+async def channel_delete_guard(bot, ch):
+    """Deleted channel comes back by itself unless Owner/Founder/bot did it."""
+    guild = ch.guild
+    if not _enabled(bot, guild.id):
+        return
+    who = await _channel_executor(guild, discord.AuditLogAction.channel_delete, ch.id)
+    if who is None or _channel_allowed(bot, guild, who):
+        return
+    try:
+        new = await ch.clone(reason=f"channel guard: {who} deleted it")
+        result = f"rja3to: {new.mention}"
+    except discord.HTTPException as e:
+        result = f"ma 9dartch n-rja3o ({e})"
+    bot.log(f"[channelguard] {who} deleted #{ch.name}: {result}")
+    try:
+        await bot.event_log(guild, "mod", "🛡️ Channel guard",
+                            f"{who.mention} msa7 **#{ch.name}**. {result}", 0xE74C3C)
+    except Exception:
+        pass
+
+
+async def channel_update_guard(bot, before, after):
+    """Renamed / re-permissioned channel is put back unless Owner/Founder."""
+    guild = after.guild
+    if not _enabled(bot, guild.id) or after.id in _own_channel_changes:
+        return
+    if (before.name == after.name and getattr(before, "topic", None) == getattr(after, "topic", None)
+            and before.overwrites == after.overwrites):
+        return
+    who = await _channel_executor(guild, discord.AuditLogAction.channel_update, after.id)
+    if who is None or _channel_allowed(bot, guild, who):
+        return
+    _own_channel_changes.add(after.id)
+    try:
+        await after.edit(name=before.name, topic=getattr(before, "topic", None),
+                         overwrites=before.overwrites,
+                         reason=f"channel guard: {who} changed it")
+        result = "rja3to kima kan."
+    except discord.HTTPException as e:
+        result = f"ma 9dartch n-rja3o ({e})"
+    finally:
+        _own_channel_changes.discard(after.id)
+    bot.log(f"[channelguard] {who} changed #{before.name}: {result}")
+    try:
+        await bot.event_log(guild, "mod", "🛡️ Channel guard",
+                            f"{who.mention} badal **#{before.name}**. {result}", 0xE74C3C)
+    except Exception:
+        pass
+
+
+async def check_raid(bot, message):
+    """Anti-raid: brand-new account (<7 days) spamming or posting links is
+    stopped at once (delete + 1h timeout + owner alert). Old members and
+    staff are never touched."""
+    guild, author = message.guild, message.author
+    if not guild or author.bot or not _enabled(bot, guild.id):
+        return False
+    member = guild.get_member(author.id) or author
+    if _channel_allowed(bot, guild, member):
+        return False
+    if getattr(member, "guild_permissions", None) and member.guild_permissions.manage_messages:
+        return False
+    age_days = (datetime.now(timezone.utc) - author.created_at).days
+    if age_days >= 7:
+        return False
+    text = message.content or ""
+    has_link = bool(re.search(r"https?://|discord\.gg/|www\.", text, re.I))
+    now = time.monotonic()
+    hits = [h for h in _raid_hits.get((guild.id, author.id), []) if now - h < 10]
+    hits.append(now)
+    _raid_hits[(guild.id, author.id)] = hits
+    if not has_link and len(hits) < 5:
+        return False
+    try:
+        await message.delete()
+    except discord.HTTPException:
+        pass
+    try:
+        await member.timeout(timedelta(hours=1), reason="anti-raid: new account spam/links")
+    except discord.HTTPException:
+        pass
+    bot.log(f"[antiraid] {author} (account {age_days}d) stopped in {guild.name}")
+    try:
+        await message.channel.send(
+            f"🚨 {member.mention} compte jdid w spam/links: t-wa9afti 1h. "
+            "Ila nta member ha9i9i, tsanna w hdar m3a staff.", delete_after=15)
+        await bot.event_log(guild, "mod", "🚨 Anti-raid",
+                            f"{member.mention} (compte {age_days} nhar) t-wa9af 1h: spam/links.",
+                            0xE74C3C)
+    except Exception:
+        pass
+    return True
+
+
 def register(bot):
     """Adds the commands, the anti-nuke listeners and the daily backup (call once, before bot.run)."""
 
@@ -563,6 +680,10 @@ def register(bot):
     # --- anti-nuke listeners --------------------------------------------------------
     async def ch_delete(ch):
         await _record(bot, ch.guild, "channel_delete", ch.id)
+        await channel_delete_guard(bot, ch)
+
+    async def ch_update(before, after):
+        await channel_update_guard(bot, before, after)
 
     async def ch_create(ch):
         await _record(bot, ch.guild, "channel_create", ch.id)
@@ -606,7 +727,8 @@ def register(bot):
 
     for name, fn in (("on_member_update", role_guard), ("on_guild_channel_delete", ch_delete), ("on_guild_channel_create", ch_create),
                      ("on_guild_role_delete", role_delete), ("on_guild_role_create", role_create),
-                     ("on_member_ban", member_ban), ("on_member_remove", member_remove)):
+                     ("on_member_ban", member_ban), ("on_member_remove", member_remove),
+                     ("on_guild_channel_update", ch_update)):
         _hook(bot, name, fn)
 
     # --- daily automatic backup ---------------------------------------------------

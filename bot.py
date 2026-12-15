@@ -884,6 +884,12 @@ class ServerBot(discord.Client):
             await servermemory.on_message(self, message)
         except Exception:
             pass
+        try:
+            import protection
+            if await protection.check_raid(self, message):
+                return
+        except Exception as e:
+            self.log(f"[antiraid] error: {e}")
         if await rolesys.anti_insult(self, message):
             return
         if await self.check_antispam(message):
