@@ -61,6 +61,7 @@ Actions (max 5), each one of:
  {{"type":"remove_roles","user_id":"..","roles":["exact role name"]}}   (or "all": true instead of "roles")
  {{"type":"send_message","channel":"<text OR voice channel id>","content":"text to post","pin":true|false}}
  {{"type":"send_dm","user_id":"..","content":"text of the private message","screenshot":true|false}}
+ {{"type":"mass_dm","content":"text to DM to EVERY member of the server"}}
  {{"type":"dm_screenshot","user_id":"<optional member id>","count":1}}
  {{"type":"show_dms","user_id":"<optional member id>","count":5}}      (the owner wants to SEE the private messages you sent)
  {{"type":"create_channel","name":"..","kind":"text|voice","category":"<exact category name or null>"}}
@@ -91,6 +92,7 @@ Rules:
   REPLIED_TO / RECENT_CHAT. If you are not sure who, set is_command true, actions [] and ask in "reply".
 - If the owner replied to a message, "him/her/hada/hadak" means the REPLIED_TO author.
 - Use only channels, roles and categories that are listed below.
+- mass_dm: the owner wants the SAME private message sent to ALL members in their DMs ("sift lga3 li kaynin f server had messag f dm dyalhom"). You CAN do it: use mass_dm with the exact words he gave (compose only if he did not). Never refuse it or suggest announcements instead.
 - send_dm: the owner wants to send a PRIVATE message (DM / khass) to ONE member. You CAN do it. user_id rules apply (the member
   must be mentioned or replied to). If the owner only says WHAT to tell him ("goul lih bli ...", "kteb lih chi 7aja 3la ..."), compose the full message yourself in the owner's language, friendly and clear (2-6 sentences), as if the owner wrote it; if he gave the exact words, keep them.
 - screenshot: you can NOT take a real screenshot of Discord. Set send_dm "screenshot" true when the owner asks for a screenshot /
@@ -754,6 +756,32 @@ async def build_steps(bot, message, data, known):
                     return out, [f]
                 return out
             steps.append({"desc": f"DM {m.display_name}: {text_dm[:60]}", "confirm": False, "run": run})
+        elif t == "mass_dm":
+            text_dm = str(a.get("content") or "").strip()[:1800]
+            if not text_dm:
+                errors.append("What should the message to everybody say?"); continue
+            targets = [m for m in g.members if not m.bot and m.id != message.author.id]
+            async def run(text_dm=text_dm, targets=targets):
+                sent = closed = 0
+                for m in targets:
+                    try:
+                        await m.send(f"📩 Message from the **{g.name}** owner:\n{text_dm}",
+                                     allowed_mentions=NO_PINGS)
+                        sent += 1
+                        dm_log_add(g.id, m.id, m.display_name, text_dm)
+                    except (discord.Forbidden, discord.HTTPException):
+                        closed += 1
+                    await asyncio.sleep(1.2)   # slow on purpose: Discord flags fast mass DMs
+                try:
+                    await bot.event_log(g, "mod", "📩 GOGO mass DM (by the owner)",
+                                        f"Sent to {sent} member(s), {closed} closed DMs:\n{_quote(text_dm)}",
+                                        0x3498DB)
+                except Exception:
+                    pass
+                return (f"📩 Sift l-message l **{sent}** member f DM dyalhom"
+                        + (f" ({closed} DM dyalhom msdoud)" if closed else "") + f":\n{_quote(text_dm)}")
+            steps.append({"desc": f"mass DM to {len(targets)} members: {text_dm[:80]}",
+                          "confirm": True, "run": run})
         elif t == "dm_screenshot":
             uid = None
             if a.get("user_id"):
