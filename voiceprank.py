@@ -29,6 +29,7 @@ _busy = set()                 # guild ids where GOGO is doing a voice bit
 _muted_since = {}             # (guild, user) -> ts
 _prank_cooldown = {}          # (guild, user) -> ts
 _group_last = {}              # guild -> ts
+_welcome_pending = set()      # (guild, user) welcome audio in flight
 
 
 def _sound(name):
@@ -58,8 +59,13 @@ async def _play(bot, channel, name):
             bot.log(f"[voiceprank] sounds/{name}.* missing, skipping")
         return False
     guild = channel.guild
-    _busy.add(guild.id)
     vc = guild.voice_client
+    if vc is not None and vc.is_playing():
+        return False                      # never interrupt audio in progress
+    # If GOGO was already sitting in voice (/stay), go back there after;
+    # only disconnect when this bit is what connected him.
+    home = vc.channel if vc is not None else None
+    _busy.add(guild.id)
     try:
         if vc is None:
             vc = await channel.connect(timeout=15)
@@ -71,8 +77,9 @@ async def _play(bot, channel, name):
         except Exception:
             exe = "ffmpeg"
         done = asyncio.Event()
+        loop = asyncio.get_running_loop()
         vc.play(discord.FFmpegPCMAudio(path, executable=exe),
-                after=lambda e: done.set())
+                after=lambda e: loop.call_soon_threadsafe(done.set))
         await asyncio.wait_for(done.wait(), timeout=60)
         await asyncio.sleep(1)
         return True
@@ -84,7 +91,11 @@ async def _play(bot, channel, name):
         vc = guild.voice_client
         if vc is not None:
             try:
-                await vc.disconnect(force=True)
+                if home is None:
+                    await vc.disconnect(force=True)
+                elif home.id != channel.id:
+                    await vc.move_to(home)
+                # home == channel: /stay put him here, leave him here
             except Exception:
                 pass
 
@@ -111,6 +122,13 @@ async def _mute_prank(bot, guild, member, origin):
         return
     if not member.voice.self_mute:
         await _play(bot, member.voice.channel, "fi9")
+        # prank done: put him back with his friends, not in a random channel
+        if (member.voice is not None and member.voice.channel is not None
+                and member.voice.channel.id != origin.id):
+            try:
+                await member.move_to(origin, reason="GOGO mute prank: put back")
+            except discord.HTTPException:
+                pass
     else:
         try:
             await member.move_to(origin, reason="GOGO mute prank: put back")
@@ -145,12 +163,47 @@ async def _watch_loop(bot):
                     if (len(humans) >= 4 and _ok_channel(guild, channel)
                             and now - _group_last.get(guild.id, 0) > 3 * 3600
                             and guild.id not in _busy
+                            and _sound("majmo3in")     # no file yet: keep the slot
                             and random.random() < 0.05):
                         _group_last[guild.id] = now
                         asyncio.create_task(_play(bot, channel, "majmo3in"))
         except Exception as e:
             bot.log(f"[voiceprank] loop error: {e}")
         await asyncio.sleep(60)
+
+
+def _seed_guild(conn, guild):
+    """First run in a guild: everyone already in the server counts as
+    seen, so the welcome audio is only for members who join the server
+    after this feature exists (adam: a NEW member's first voice join),
+    not for every old member's next voice join. -> True if seeded now."""
+    conn.execute("CREATE TABLE IF NOT EXISTS voice_seeded("
+                 "guild INTEGER PRIMARY KEY)")
+    if conn.execute("SELECT 1 FROM voice_seeded WHERE guild=?",
+                    (guild.id,)).fetchone():
+        return False
+    for m in guild.members:
+        if not m.bot:
+            conn.execute("INSERT OR IGNORE INTO voice_seen VALUES(?,?)",
+                         (guild.id, m.id))
+    conn.execute("INSERT OR IGNORE INTO voice_seeded VALUES(?)", (guild.id,))
+    conn.commit()
+    return True
+
+
+async def _welcome(bot, conn, member, channel):
+    """Play tarhib; mark the member seen ONLY if it actually played, so
+    a missing sounds/tarhib.* (adam uploads it after recording) or a
+    busy GOGO does not eat a new member's one welcome."""
+    key = (member.guild.id, member.id)
+    try:
+        if member not in channel.members:
+            return                        # already left: try again next join
+        if await _play(bot, channel, "tarhib"):
+            conn.execute("INSERT OR IGNORE INTO voice_seen VALUES(?,?)", key)
+            conn.commit()
+    finally:
+        _welcome_pending.discard(key)
 
 
 def register(bot):
@@ -168,15 +221,16 @@ def register(bot):
                 return
             if _exempt(guild, member) or not _ok_channel(guild, after.channel):
                 return
+            if _seed_guild(conn, guild):
+                return                    # existing members: no welcome
             seen = conn.execute(
                 "SELECT 1 FROM voice_seen WHERE guild=? AND user=?",
                 (guild.id, member.id)).fetchone()
-            conn.execute("INSERT OR IGNORE INTO voice_seen VALUES(?,?)",
-                         (guild.id, member.id))
-            conn.commit()
-            if not seen:
+            key = (guild.id, member.id)
+            if not seen and key not in _welcome_pending:
+                _welcome_pending.add(key)
                 bot.log(f"[voiceprank] first voice join: {member} in {guild.name}")
-                asyncio.create_task(_play(bot, after.channel, "tarhib"))
+                asyncio.create_task(_welcome(bot, conn, member, after.channel))
         except Exception as e:
             bot.log(f"[voiceprank] welcome error: {e}")
 
@@ -186,6 +240,8 @@ def register(bot):
 
     async def on_ready():
         await original_on_ready()
+        for guild in bot.guilds:
+            _seed_guild(conn, guild)
         if not started["v"]:
             started["v"] = True
             asyncio.create_task(_watch_loop(bot))

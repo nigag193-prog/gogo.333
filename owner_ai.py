@@ -1010,7 +1010,10 @@ async def build_steps(bot, message, data, known):
                 done = 0
                 for ch in targets:
                     ow = ch.overwrites_for(role)
-                    old.append((ch, discord.PermissionOverwrite(**dict(ow))))
+                    # no overwrite before -> undo must delete it (None),
+                    # not leave an empty one that breaks category sync
+                    old.append((ch, discord.PermissionOverwrite(**dict(ow))
+                                if role in ch.overwrites else None))
                     ow.update(**changes)
                     try:
                         await ch.set_permissions(role, overwrite=ow,
