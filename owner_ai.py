@@ -963,7 +963,10 @@ async def build_steps(bot, message, data, known):
                 bits = ([f"name → {new_name}"] if new_name else []) + ([f"+{', '.join(add_p)}"] if add_p else []) \
                     + ([f"-{', '.join(rem_p)}"] if rem_p else []) + (["color"] if new_col is not None else [])
                 return f"✅ {role.mention}: " + "; ".join(bits)
-            steps.append({"desc": f"edit role {role.name}", "confirm": bool(set(add_p) & DANGEROUS_PERMS), "run": run})
+            bits = ([f"+{', '.join(add_p)}"] if add_p else []) + ([f"-{', '.join(rem_p)}"] if rem_p else []) \
+                + ([f"name -> {new_name}"] if new_name else []) + (["color"] if new_col is not None else [])
+            steps.append({"desc": f"edit role {role.name}: " + "; ".join(bits),
+                          "confirm": bool(set(add_p) & DANGEROUS_PERMS), "run": run})
         elif t == "protect_role":
             role, _sugg = find_role(g, a.get("role"))
             if role is None or role.is_default():
@@ -1037,7 +1040,8 @@ async def build_steps(bot, message, data, known):
                 bits = ", ".join(f"{k}={'yes' if v else 'no'}"
                                  for k, v in changes.items())
                 return f"✅ {role.mention} f {done} channel ({scope}): {bits}"
-            steps.append({"desc": f"channel access {role.name} ({scope})",
+            bits = ", ".join(f"{k}={'yes' if v else 'no'}" for k, v in changes.items())
+            steps.append({"desc": f"channel access {role.name} ({scope}): {bits}",
                           "confirm": False, "run": run})
         elif t == "undo":
             try:
@@ -1344,9 +1348,9 @@ async def owner_command(bot, message, text, in_gogo):
     return True
 
 
-_YES = ("ah", "ah hadchi", "ah hadchi li 9sadt", "yes", "oui", "dirhom", "kammel",
+_YES = ("ah", "ahh", "ah hadchi", "ah hadchi li 9sadt", "ah dirhom", "ah dirha", "ah kammel", "yes", "oui", "ok", "wakha", "dirhom", "dirha", "kammel",
         "اه", "ايه", "إيه", "نعم", "✅")
-_NO = ("la", "la la", "no", "non", "7bes", "safi la", "لا", "❌")
+_NO = ("la", "la la", "la 7bes", "no", "non", "7bes", "safi la", "لا", "❌")
 
 
 async def handle(bot, message):
