@@ -29,3 +29,6 @@ updatefeed_state.json
 welcome_sent.json
 setup_checklist.txt
 backups/
+
+# Adam's own voice recordings live only on his host, never in GitHub
+sounds/

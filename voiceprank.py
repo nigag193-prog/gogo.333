@@ -1,0 +1,193 @@
+"""Adam's voice in voice channels (adam 2026-12-15).
+
+Adam records three short audios himself and drops them in sounds/:
+  tarhib.*    welcome, played the first time a member joins voice
+  fi9.*       "fi9 m3ana a lmlawi", after the mute prank works
+  majmo3in.*  "hay hay 3la wlad l9 majmo3in", for a gathered group
+
+1. First voice join ever: GOGO joins and plays the welcome audio.
+2. Mute prank: a member muted in voice for 15 minutes gets moved between
+   voice channels 5 times to make him unmute. If he unmutes, GOGO plays
+   fi9 in his channel. If not, he is put back and GOGO leaves.
+3. Group: now and then, when 4+ members are gathered in one voice
+   channel, GOGO drops in and plays majmo3in.
+
+Owner/Founder, bots, AFK and owner channels are never touched. If an
+audio file is missing the feature quietly does nothing for it.
+"""
+import asyncio
+import glob
+import os
+import random
+import time
+
+import discord
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+MUTE_AFTER = 15 * 60
+_busy = set()                 # guild ids where GOGO is doing a voice bit
+_muted_since = {}             # (guild, user) -> ts
+_prank_cooldown = {}          # (guild, user) -> ts
+_group_last = {}              # guild -> ts
+
+
+def _sound(name):
+    hits = sorted(glob.glob(os.path.join(HERE, "sounds", name + ".*")))
+    return hits[0] if hits else None
+
+
+def _exempt(guild, member):
+    if member is None or member.bot or member.id == guild.owner_id:
+        return True
+    return any("owner" in r.name.casefold() or "founder" in r.name.casefold()
+               for r in getattr(member, "roles", []))
+
+
+def _ok_channel(guild, channel):
+    if channel is None or not isinstance(channel, discord.VoiceChannel):
+        return False
+    if guild.afk_channel and channel.id == guild.afk_channel.id:
+        return False
+    return "owner" not in channel.name.casefold()
+
+
+async def _play(bot, channel, name):
+    path = _sound(name)
+    if not path or channel.guild.id in _busy:
+        if not path:
+            bot.log(f"[voiceprank] sounds/{name}.* missing, skipping")
+        return False
+    guild = channel.guild
+    _busy.add(guild.id)
+    vc = guild.voice_client
+    try:
+        if vc is None:
+            vc = await channel.connect(timeout=15)
+        elif vc.channel.id != channel.id:
+            await vc.move_to(channel)
+        try:
+            import imageio_ffmpeg
+            exe = imageio_ffmpeg.get_ffmpeg_exe()
+        except Exception:
+            exe = "ffmpeg"
+        done = asyncio.Event()
+        vc.play(discord.FFmpegPCMAudio(path, executable=exe),
+                after=lambda e: done.set())
+        await asyncio.wait_for(done.wait(), timeout=60)
+        await asyncio.sleep(1)
+        return True
+    except Exception as e:
+        bot.log(f"[voiceprank] play {name} failed: {e}")
+        return False
+    finally:
+        _busy.discard(guild.id)
+        vc = guild.voice_client
+        if vc is not None:
+            try:
+                await vc.disconnect(force=True)
+            except Exception:
+                pass
+
+
+async def _mute_prank(bot, guild, member, origin):
+    others = [c for c in guild.voice_channels
+              if c.id != origin.id and _ok_channel(guild, c)]
+    if not others:
+        return
+    _prank_cooldown[(guild.id, member.id)] = time.time()
+    bot.log(f"[voiceprank] mute prank on {member} in {guild.name}")
+    for i in range(5):
+        if member.voice is None or member.voice.channel is None:
+            return
+        if not member.voice.self_mute:
+            break
+        target = others[i % len(others)]
+        try:
+            await member.move_to(target, reason="GOGO: fi9 m3ana, hal mic")
+        except discord.HTTPException:
+            return
+        await asyncio.sleep(3)
+    if member.voice is None or member.voice.channel is None:
+        return
+    if not member.voice.self_mute:
+        await _play(bot, member.voice.channel, "fi9")
+    else:
+        try:
+            await member.move_to(origin, reason="GOGO mute prank: put back")
+        except discord.HTTPException:
+            pass
+
+
+async def _watch_loop(bot):
+    await bot.wait_until_ready()
+    while not bot.is_closed():
+        try:
+            now = time.time()
+            for guild in bot.guilds:
+                for channel in guild.voice_channels:
+                    humans = [m for m in channel.members if not m.bot]
+                    for member in humans:
+                        key = (guild.id, member.id)
+                        if _exempt(guild, member) or not _ok_channel(guild, channel):
+                            _muted_since.pop(key, None)
+                            continue
+                        if member.voice and member.voice.self_mute:
+                            since = _muted_since.setdefault(key, now)
+                            if (now - since >= MUTE_AFTER
+                                    and now - _prank_cooldown.get(key, 0) > 6 * 3600
+                                    and guild.id not in _busy):
+                                _muted_since.pop(key, None)
+                                asyncio.create_task(
+                                    _mute_prank(bot, guild, member, channel))
+                        else:
+                            _muted_since.pop(key, None)
+                    # group bit: 4+ gathered, now and then
+                    if (len(humans) >= 4 and _ok_channel(guild, channel)
+                            and now - _group_last.get(guild.id, 0) > 3 * 3600
+                            and guild.id not in _busy
+                            and random.random() < 0.05):
+                        _group_last[guild.id] = now
+                        asyncio.create_task(_play(bot, channel, "majmo3in"))
+        except Exception as e:
+            bot.log(f"[voiceprank] loop error: {e}")
+        await asyncio.sleep(60)
+
+
+def register(bot):
+    conn = bot.db.conn
+    conn.execute("CREATE TABLE IF NOT EXISTS voice_seen("
+                 "guild INTEGER, user INTEGER, PRIMARY KEY(guild, user))")
+    conn.commit()
+    original = bot.on_voice_state_update
+
+    async def on_voice_state_update(member, before, after):
+        await original(member, before, after)
+        try:
+            guild = member.guild
+            if before.channel is not None or after.channel is None:
+                return
+            if _exempt(guild, member) or not _ok_channel(guild, after.channel):
+                return
+            seen = conn.execute(
+                "SELECT 1 FROM voice_seen WHERE guild=? AND user=?",
+                (guild.id, member.id)).fetchone()
+            conn.execute("INSERT OR IGNORE INTO voice_seen VALUES(?,?)",
+                         (guild.id, member.id))
+            conn.commit()
+            if not seen:
+                bot.log(f"[voiceprank] first voice join: {member} in {guild.name}")
+                asyncio.create_task(_play(bot, after.channel, "tarhib"))
+        except Exception as e:
+            bot.log(f"[voiceprank] welcome error: {e}")
+
+    bot.on_voice_state_update = on_voice_state_update
+    started = {"v": False}
+    original_on_ready = bot.on_ready
+
+    async def on_ready():
+        await original_on_ready()
+        if not started["v"]:
+            started["v"] = True
+            asyncio.create_task(_watch_loop(bot))
+
+    bot.on_ready = on_ready
