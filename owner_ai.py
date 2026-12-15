@@ -279,6 +279,33 @@ def _parse(raw):
         return None
 
 
+# adam 2026-12-15: "sift ga3 member d server had messag (...) f dm dyalhom"
+# kept being refused. The owner LLM returned is_command=false (mass DM looks
+# like spam to a model), so the message fell through to Ask GOGO, which has
+# no tools and refused in chat. Detect this one owner order in code, before
+# any AI call, and build the same mass_dm plan deterministically. The
+# confirm-first plan still shows count + exact text before anything is sent,
+# so a false positive costs adam one "la", never a wrong send.
+_MASS_SEND = re.compile(r"\b(sift|sifet|sifat|sayfat|send|envoie|envoyer)\b|صيفط|أرسل|ارسل", re.I)
+_MASS_ALL = re.compile(r"\b(ga3|lga3|kolchi|kamlin|kamelin|all members|every member|everyone|"
+                       r"tous les membres|tout le monde)\b|الجميع|كلشي|كاملين", re.I)
+_MASS_DM = re.compile(r"\bdm\b|private|privé|prive|خاص", re.I)
+
+
+def _mass_dm_content(text):
+    """-> the exact message to DM everybody, or None if this is not that order."""
+    t = str(text or "").strip()
+    low = t.casefold()
+    if "ma tsift" in low or "ma sifet" in low or "don't send" in low or "do not send" in low:
+        return None
+    if not (_MASS_SEND.search(t) and _MASS_ALL.search(t) and _MASS_DM.search(t)):
+        return None
+    m = re.search(r"\((.+)\)", t, re.S) or re.search(r"[\"«“](.+?)[\"»”]", t, re.S) \
+        or re.search(r":\s*(.+)$", t, re.S)
+    content = m.group(1).strip() if m else ""
+    return content[:1800] or None
+
+
 # ---------------------------------------------------------------- is the message for the bot?
 def addressed(bot, message, cfg):
     text = message.content or ""
@@ -760,9 +787,23 @@ async def build_steps(bot, message, data, known):
             text_dm = str(a.get("content") or "").strip()[:1800]
             if not text_dm:
                 errors.append("What should the message to everybody say?"); continue
+            # member cache can be partial (chunk timeouts in adam's logs):
+            # load everybody first so "ga3" really means everybody and the
+            # plan count he confirms is the real count
+            try:
+                await asyncio.wait_for(g.chunk(), timeout=5)
+            except Exception:
+                pass
             targets = [m for m in g.members if not m.bot and m.id != message.author.id]
             async def run(text_dm=text_dm, targets=targets):
                 sent = closed = 0
+                if len(targets) > 5:   # ~1.2s each: say so instead of silence
+                    try:
+                        await message.channel.send(
+                            f"⏳ Kan-sift l-message l **{len(targets)}** member f DM dyalhom, "
+                            "tsanna chwiya...", allowed_mentions=NO_PINGS)
+                    except Exception:
+                        pass
                 for m in targets:
                     try:
                         await m.send(f"📩 Message from the **{g.name}** owner:\n{text_dm}",
@@ -1343,12 +1384,17 @@ async def owner_command(bot, message, text, in_gogo):
     if time.time() - _last_cmd.get(g.id, 0) < 1:
         return False
     _last_cmd[g.id] = time.time()
-    key = _key(bot, g)
-    if not key:
-        return False
-    payload, known = await build_payload(bot, message, text)
-    async with message.channel.typing():
-        data = _parse(await asyncio.to_thread(_llm, key, SYSTEM.format(server=g.name), payload))
+    mass = _mass_dm_content(text)          # code-detected: no AI can refuse it
+    if mass:
+        data, known = {"is_command": True, "reply": "",
+                       "actions": [{"type": "mass_dm", "content": mass}]}, set()
+    else:
+        key = _key(bot, g)
+        if not key:
+            return False
+        payload, known = await build_payload(bot, message, text)
+        async with message.channel.typing():
+            data = _parse(await asyncio.to_thread(_llm, key, SYSTEM.format(server=g.name), payload))
     if not data:                                       # the AI call failed: tell the owner instead of acting like he is a member
         bot.log("[owner] the AI did not answer (see the [gogo-ai] lines above for the reason)")
         if NAME_RE.match(message.content or "") or any(m.id == bot.user.id for m in message.mentions):
