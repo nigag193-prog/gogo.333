@@ -37,7 +37,7 @@ COMMENT_GAP = 45 * 60          # seconds between two self comments
 BUMP_GAP = 10 * 60             # bond moves at most once per member per 10 min
 _last_react = {}               # (guild, user) -> ts, emoji reaction cooldown
 _last_bump = {}                # (guild, user) -> ts, bond anti-farm cooldown
-_jealous = {}                  # channel -> [count, {authors}, last_jealous_ts]
+_jealous = {}                  # channel -> [count, {authors}, last_jealous_ts, window_start]
 JEALOUS_LINES = [
     "Wach nsitouni? 😤 Kat-hadro bzaf bla ma t-3ayto l GOGO...",
     "Ana hna a sahbi, ma t-nsawnich 😂 Goulou ghir salam l GOGO",
@@ -190,16 +190,20 @@ async def on_message(bot, message):
         mentioned = (bot.user in message.mentions) or "gogo" in text
         # idea 3 (adam): GOGO kay-ghar - long talk without him, he pops in
         chan_key = message.channel.id
-        track = _jealous.setdefault(chan_key, [0, set(), 0.0])
+        track = _jealous.setdefault(chan_key, [0, set(), 0.0, 0.0])
         if mentioned:
-            track[0], track[1] = 0, set()
+            track[0], track[1], track[3] = 0, set(), 0.0
         else:
+            # 30 messages spread over a month is not "kat-hadro bzaf":
+            # the talk must happen inside a 2-hour window
+            if time.time() - track[3] > 2 * 3600:
+                track[0], track[1], track[3] = 0, set(), time.time()
             track[0] += 1
             track[1].add(message.author.id)
             if (track[0] >= 30 and len(track[1]) >= 3
                     and time.time() - track[2] > 6 * 3600
                     and random.random() < 0.7):
-                track[0], track[1], track[2] = 0, set(), time.time()
+                track[0], track[1], track[2], track[3] = 0, set(), time.time(), 0.0
                 try:
                     await message.channel.send(random.choice(JEALOUS_LINES))
                 except discord.HTTPException:

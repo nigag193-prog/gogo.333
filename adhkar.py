@@ -109,13 +109,23 @@ async def _post(bot, guild, prayer_en, prayer_ar, when):
         return False
 
 
+def _due(now, when):
+    """Prayer is due at its minute, and for 15 minutes after: a restart or
+    an API hiccup during the exact minute must not lose that adhan."""
+    try:
+        h, m = map(int, str(when)[:5].split(":"))
+    except (ValueError, AttributeError):
+        return False
+    start = now.replace(hour=h, minute=m, second=0, microsecond=0)
+    return 0 <= (now - start).total_seconds() < 15 * 60
+
+
 async def _loop(bot):
     await bot.wait_until_ready()
     import prayer as prayer_mod
     while not bot.is_closed():
         try:
             now = _now()
-            hhmm = now.strftime("%H:%M")
             data = None
             for guild in bot.guilds:
                 cfg = bot.gcfg(guild).get("adhkar") or {}
@@ -128,7 +138,7 @@ async def _loop(bot):
                 for en, ar in PRAYERS:
                     when = str(data["timings"][en])[:5]
                     key = f"{now.date()} {en}"
-                    if when == hhmm and key not in sent:
+                    if _due(now, when) and key not in sent:
                         if await _post(bot, guild, en, ar, when):
                             sent[key] = True
                             for old in [k for k in sent

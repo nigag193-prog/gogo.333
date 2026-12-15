@@ -465,16 +465,42 @@ def _channel_allowed(bot, guild, user):
 
 
 async def _channel_executor(guild, action, target_id):
-    await asyncio.sleep(1.5)
-    try:
-        async for e in guild.audit_logs(limit=8, action=action):
-            if (datetime.now(timezone.utc) - e.created_at).total_seconds() > 25:
-                break
-            if getattr(e.target, "id", None) == target_id:
-                return e.user
-    except discord.HTTPException:
-        pass
+    # audit entries can land late (same lesson as leaderboard protection):
+    # one 1.5s look misses the deleter and the guard silently does nothing
+    for delay in (1.5, 3.0):
+        await asyncio.sleep(delay)
+        try:
+            async for e in guild.audit_logs(limit=8, action=action):
+                if (datetime.now(timezone.utc) - e.created_at).total_seconds() > 30:
+                    break
+                if getattr(e.target, "id", None) == target_id:
+                    return e.user
+        except discord.HTTPException:
+            return None
     return None
+
+
+def _remap_channel_id(obj, old_id, new_id):
+    """Point every saved reference to a deleted channel at its restored
+    clone (adhkar, leaderboard, logs...), else those features keep writing
+    to the dead id and silently stop. Snowflake ids are unique across
+    types, so an exact int match is this channel."""
+    changed = 0
+    if isinstance(obj, dict):
+        for k, v in list(obj.items()):
+            if isinstance(v, int) and v == old_id:
+                obj[k] = new_id
+                changed += 1
+            else:
+                changed += _remap_channel_id(v, old_id, new_id)
+    elif isinstance(obj, list):
+        for i, v in enumerate(obj):
+            if isinstance(v, int) and v == old_id:
+                obj[i] = new_id
+                changed += 1
+            else:
+                changed += _remap_channel_id(v, old_id, new_id)
+    return changed
 
 
 async def channel_delete_guard(bot, ch):
@@ -487,6 +513,9 @@ async def channel_delete_guard(bot, ch):
         return
     try:
         new = await ch.clone(reason=f"channel guard: {who} deleted it")
+        cfg = bot.config.get(str(guild.id))
+        if isinstance(cfg, dict) and _remap_channel_id(cfg, ch.id, new.id):
+            bot.persist()
         result = f"rja3to: {new.mention}"
     except discord.HTTPException as e:
         result = f"ma 9dartch n-rja3o ({e})"
@@ -633,7 +662,9 @@ async def absent_dm_loop(bot):
                          "guild INTEGER, user INTEGER, last_seen REAL, ts REAL, "
                          "PRIMARY KEY(guild, user))")
             conn.commit()
-            sent_today = 0
+            sent_today = conn.execute(
+                "SELECT COUNT(*) FROM absent_dm WHERE ts > ?",
+                (time.time() - 86400,)).fetchone()[0]
             for guild in bot.guilds:
                 if sent_today >= 5:
                     break
