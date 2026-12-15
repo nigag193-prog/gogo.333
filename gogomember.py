@@ -37,6 +37,15 @@ COMMENT_GAP = 45 * 60          # seconds between two self comments
 BUMP_GAP = 10 * 60             # bond moves at most once per member per 10 min
 _last_react = {}               # (guild, user) -> ts, emoji reaction cooldown
 _last_bump = {}                # (guild, user) -> ts, bond anti-farm cooldown
+_jealous = {}                  # channel -> [count, {authors}, last_jealous_ts]
+JEALOUS_LINES = [
+    "Wach nsitouni? 😤 Kat-hadro bzaf bla ma t-3ayto l GOGO...",
+    "Ana hna a sahbi, ma t-nsawnich 😂 Goulou ghir salam l GOGO",
+    "Hmm... conversation kamla bla GOGO? Kay-gharni hadchi 👀",
+    "Safya, GOGO ma b9ach mohim? 😢 Ana li kay-hdi server kamel a sahbi",
+    "Kat-hadro w kat-dahko bla biya... ana ghadi n-bki daba 😂💔",
+    "Wahed y-3ayat l GOGO ghir bach n-hass b rassi member m3akom 🙏",
+]
 
 
 def _is_loyal(guild, user):
@@ -179,7 +188,22 @@ async def on_message(bot, message):
             return
         text = (message.content or "").casefold()
         mentioned = (bot.user in message.mentions) or "gogo" in text
-        if not mentioned:
+        # idea 3 (adam): GOGO kay-ghar - long talk without him, he pops in
+        chan_key = message.channel.id
+        track = _jealous.setdefault(chan_key, [0, set(), 0.0])
+        if mentioned:
+            track[0], track[1] = 0, set()
+        else:
+            track[0] += 1
+            track[1].add(message.author.id)
+            if (track[0] >= 30 and len(track[1]) >= 3
+                    and time.time() - track[2] > 6 * 3600
+                    and random.random() < 0.7):
+                track[0], track[1], track[2] = 0, set(), time.time()
+                try:
+                    await message.channel.send(random.choice(JEALOUS_LINES))
+                except discord.HTTPException:
+                    pass
             return
         guild_id, user_id = message.guild.id, message.author.id
         # anti-farm: spamming "choukran gogo" (or insults) moves the bond
