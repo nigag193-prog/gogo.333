@@ -571,6 +571,108 @@ async def check_raid(bot, message):
     return True
 
 
+
+# --- staff watch + absent-member DM (adam 2026-12-15, ideas 11+13) ----------
+_staff_hits = {}
+_ABSENT_LINES = [
+    "Salam {name} 👋 Ghayab 3lina simana, fin kenti? HERMANOS kay-tsannak, rja3 hdar m3ana chwia.",
+    "Ahla {name}, ma banch lik atar had simana 😄 Kolchi mzyan? Server na9so hdartek, rja3.",
+    "{name} fin ghbarti a sahbi? Simana bla bik f HERMANOS, rja3 ghir salam w sir 😂",
+    "Salam {name} 🌙 GOGO tfakrek: ghayab simana. Ila kolchi mzyan, douz l server goul salam.",
+]
+
+
+async def staff_watch(bot, guild, user, kind):
+    """Idea 11: staff abusing permissions (many bans/kicks fast) is stopped:
+    dangerous roles below GOGO are removed and adam is alerted. Owner and
+    Founder are never touched."""
+    if user is None or user.bot or _channel_allowed(bot, guild, user):
+        return
+    now = time.monotonic()
+    hits = [h for h in _staff_hits.get((guild.id, user.id), []) if now - h < 600]
+    hits.append(now)
+    _staff_hits[(guild.id, user.id)] = hits
+    if len(hits) < 5:
+        return
+    _staff_hits[(guild.id, user.id)] = []
+    member = guild.get_member(user.id)
+    removed = []
+    if member:
+        dangerous = [r for r in member.roles if not r.is_default() and not r.managed
+                     and r < guild.me.top_role and any(
+                         getattr(r.permissions, perm, False) for perm in (
+                             "administrator", "ban_members", "kick_members",
+                             "manage_guild", "manage_roles", "manage_channels"))]
+        if dangerous:
+            try:
+                await member.remove_roles(*dangerous, reason="staff watch: permission abuse")
+                removed = [r.name for r in dangerous]
+            except discord.HTTPException:
+                pass
+    bot.log(f"[staffwatch] {user} did {len(hits)}x {kind} in {guild.name}, removed {removed}")
+    try:
+        await bot.event_log(guild, "mod", "👀 Staff watch",
+                            f"{user.mention} dar **{len(hits)} {kind}** f 10 d9aya9. "
+                            f"Hayadt lih roles: {', '.join(removed) or 'walou (role dyalo fou9i)'}.",
+                            0xE74C3C)
+        owner = guild.owner or await guild.fetch_member(guild.owner_id)
+        await owner.send(f"👀 Staff watch f **{guild.name}**: {user} dar {len(hits)} {kind} "
+                         f"f 10 d9aya9. Roles li thaydo: {', '.join(removed) or 'walou'}.")
+    except Exception:
+        pass
+
+
+async def absent_dm_loop(bot):
+    """Idea 13: member silent for a week gets one friendly DM from GOGO.
+    Once per absence, max 5 per day, never bots or Owner/Founder."""
+    await bot.wait_until_ready()
+    while not bot.is_closed():
+        try:
+            conn = bot.db.conn
+            conn.execute("CREATE TABLE IF NOT EXISTS absent_dm("
+                         "guild INTEGER, user INTEGER, last_seen REAL, ts REAL, "
+                         "PRIMARY KEY(guild, user))")
+            conn.commit()
+            sent_today = 0
+            for guild in bot.guilds:
+                if sent_today >= 5:
+                    break
+                try:
+                    rows = conn.execute(
+                        "SELECT user, last_seen FROM brain_style WHERE guild=? "
+                        "AND last_seen > 0 AND last_seen < ? AND last_seen > ?",
+                        (guild.id, time.time() - 7 * 86400,
+                         time.time() - 21 * 86400)).fetchall()
+                except Exception:
+                    continue
+                for uid, last_seen in rows:
+                    if sent_today >= 5:
+                        break
+                    member = guild.get_member(uid)
+                    if not member or member.bot or _channel_allowed(bot, guild, member):
+                        continue
+                    prev = conn.execute(
+                        "SELECT last_seen FROM absent_dm WHERE guild=? AND user=?",
+                        (guild.id, uid)).fetchone()
+                    if prev and prev[0] >= last_seen:
+                        continue          # already DM'd for this absence
+                    line = _ABSENT_LINES[uid % len(_ABSENT_LINES)].format(
+                        name=member.display_name)
+                    try:
+                        await member.send(line)
+                    except discord.HTTPException:
+                        continue
+                    conn.execute(
+                        "INSERT OR REPLACE INTO absent_dm VALUES(?,?,?,?)",
+                        (guild.id, uid, last_seen, time.time()))
+                    conn.commit()
+                    sent_today += 1
+                    bot.log(f"[absent] DM sent to {member} in {guild.name}")
+        except Exception as e:
+            bot.log(f"[absent] loop error: {e}")
+        await asyncio.sleep(12 * 3600)
+
+
 def register(bot):
     """Adds the commands, the anti-nuke listeners and the daily backup (call once, before bot.run)."""
 
@@ -696,9 +798,13 @@ def register(bot):
 
     async def member_ban(guild, user):
         await _record(bot, guild, "ban", user.id)
+        who = await _executor(guild, "ban", user.id)
+        await staff_watch(bot, guild, who, "ban")
 
     async def member_remove(member):
         await _record(bot, member.guild, "kick", member.id)           # only counts if the audit log says "kick"
+        who = await _executor(member.guild, "kick", member.id)
+        await staff_watch(bot, member.guild, who, "kick")
 
     async def role_guard(before, after):
         guild = after.guild
@@ -758,5 +864,6 @@ def register(bot):
         if not started["v"]:
             started["v"] = True
             asyncio.create_task(backup_loop())
+            asyncio.create_task(absent_dm_loop(bot))
 
     bot.on_ready = on_ready
