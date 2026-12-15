@@ -134,7 +134,7 @@ async def _loop(bot):
                             for old in [k for k in sent
                                         if not k.startswith(str(now.date()))]:
                                 del sent[old]
-                            bot.save_config()
+                            bot.persist()
                             bot.log(f"[adhkar] {en} posted in {guild.name}")
         except Exception as e:
             bot.log(f"[adhkar] loop error: {e}")
@@ -148,9 +148,9 @@ def register(bot):
     @app_commands.describe(channel="Channel for adhan and adhkar")
     @app_commands.default_permissions(manage_guild=True)
     async def setup(inter: discord.Interaction, channel: discord.TextChannel):
-        cfg = bot.gcfg(inter.guild)
+        cfg = bot.config.setdefault(str(inter.guild.id), {})
         cfg["adhkar"] = {"channel_id": channel.id, "sent": {}}
-        bot.save_config()
+        bot.persist()
         await inter.response.send_message(
             f"🕌 Safya! GOGO ghadi y-ktab **adhan** f {channel.mention} f kol sala "
             "(Fajr, Dhuhr, Asr, Maghrib, Isha b wa9t Casablanca), **adhkar sabah** "
@@ -162,9 +162,9 @@ def register(bot):
     @group.command(name="off", description="Stop adhan and adhkar posts")
     @app_commands.default_permissions(manage_guild=True)
     async def off(inter: discord.Interaction):
-        cfg = bot.gcfg(inter.guild)
+        cfg = bot.config.setdefault(str(inter.guild.id), {})
         cfg.pop("adhkar", None)
-        bot.save_config()
+        bot.persist()
         await inter.response.send_message("🕌 T-wa9af adhan w adhkar.", ephemeral=True)
 
     @group.command(name="now", description="Post adhan + adhkar right now (test)")
