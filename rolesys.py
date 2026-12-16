@@ -430,8 +430,34 @@ async def apology_check(bot, message):
     _reset_warns(bot, guild, member.id)
     _set_cycle(bot, guild, member.id, 0)
     await message.channel.send(
-        f"✅ {member.mention} smahna lik a weldi. Raj3t lik rolat dyalek "
-        "w warnat rj3o zero. Ma t3awdch tsab.")
+        f"✅ {member.mention} hanya, raj3t lik rolat dyalek w warnat rj3o "
+        "zero. Ms hani ghadi n-hsab lik warnat 3awd, w kol mara tji "
+        "t-rghabni n-raj3hom lik a zamel.")
+    return True
+
+
+async def roles_request_check(bot, message):
+    """adam 2026-12-16: stripped member asks in chat for his roles back;
+    GOGO recognises him and tells him to say 'smahli ababa gogo'."""
+    if not message.guild or message.author.bot:
+        return False
+    text = (message.content or "").casefold()
+    if "rol" not in text or not any(w in text for w in
+            ("bghit", "raj3", "rj3", "rad", "3ti", "bghithom")):
+        return False
+    guild = message.guild
+    member = guild.get_member(message.author.id) or message.author
+    try:
+        cfg = (bot.config.get(str(guild.id)) or {}).get("ownertools") or {}
+        pending = (cfg.get("apology") or {}).get(str(member.id))
+    except Exception:
+        pending = None
+    if not pending:
+        return False
+    await message.channel.send(
+        f"🤖 {member.mention} ah, nta li kanti kat-sab, jma3 kark dik "
+        "l-mara. Yallah tlab smaha w goul b sah kima maktouba: "
+        "**smahli ababa gogo** w ghadi n-raj3 lik rolat dyalek.")
     return True
 
 

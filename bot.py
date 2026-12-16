@@ -867,6 +867,8 @@ class ServerBot(discord.Client):
             return
         if await rolesys.apology_check(self, message):
             return
+        if await rolesys.roles_request_check(self, message):
+            return
         if await rolesys.anti_insult(self, message):
             return
         await assistant.on_message(self, message)
