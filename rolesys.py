@@ -39,7 +39,7 @@ INSULT_WORDS = {
     "kalb", "sb", "sbb", "sabb", "t9awd", "9awd", "khra", "zbi",
     "tabon", "9lawi", "bghal", "mkalkh", "mklakh", "khanz", "jahil",
     "weldl9a7ba", "l9a7ba", "7ayawan", "hayawan",
-    "t7wa", "t7wi", "n7wi", "7wi", "t7aw", "mok", "n3l", "la3na",
+    "t7wa", "t7wi", "n7wi", "7wi", "t7aw", "n3l", "la3na",
     # famous Darija saban (adam 2026-12-16): any of these aimed at GOGO
     # in his channel = roast + warn, no AI vote.
     "waldl9", "weldl9", "waldl9a7ba", "weldl9a7ba", "l9a7ba", "9a7ba",
@@ -48,9 +48,16 @@ INSULT_WORDS = {
     "khr", "khra", "waskh", "wskh", "mwsakh", "7mar", "bghal", "kelb",
     "mklakh", "mkalkh", "jahil", "khanz", "7ayawan", "zamel", "zaml",
     "m9wd", "m9awd", "t9awd", "sabb", "sab", "n3l", "la3nat", "yank",
-    "wldl9", "omok", "mmok", "khtak", "khtk", "babak", "bbak",
+    "wldl9",
     "كلب", "حمار", "قحبة", "قحب", "خرا", "وسخ", "متخلف", "غبي", "سير تقود",
     "زامل", "تقود", "بغل", "مكالخ", "جاهل", "خانز", "حيوان",
+}
+WEAK_INSULT_WORDS = {
+    "kelb", "kalb", "hmar", "7mar", "hayawan", "7ayawan", "bghal",
+    "jahil", "khra", "khr", "shit", "merde", "stupid", "idiot",
+    "sab", "sbb", "sabb", "n3l", "la3na", "la3nat", "khanz",
+    "waskh", "wskh", "mwsakh",
+    "كلب", "حمار", "حيوان", "بغل", "جاهل", "خرا", "غبي", "وسخ", "خانز",
 }
 SERVER_WORDS = {"server", "serveur", "سيرفر", "السيرفر", "servera", "srv"}
 OWNER_WORDS = {"owner", "المالك", "مول السيرفر", "مولسيرفر", "مول", "admin", "ادمين"}
@@ -237,7 +244,18 @@ def _looks_like_insult(content):
     words = set(re.findall(r"[\w\u0600-\u06ff']+", collapsed))
     return bool(words & INSULT_WORDS) or any(
         insult in collapsed or insult in squashed
-        for insult in INSULT_WORDS if len(insult) >= 4
+        for insult in INSULT_WORDS if len(insult) >= 5
+    )
+
+def _looks_like_strong_insult(content):
+    s = (content or "").lower().strip()
+    collapsed = re.sub(r"(.)\1+", r"\1", s)
+    squashed = re.sub(r"[^\w\u0600-\u06ff]", "", collapsed)
+    words = set(re.findall(r"[\w\u0600-\u06ff']+", collapsed))
+    strong = INSULT_WORDS - WEAK_INSULT_WORDS
+    return bool(words & strong) or any(
+        insult in collapsed or insult in squashed
+        for insult in strong if len(insult) >= 5
     )
 
 
@@ -498,7 +516,7 @@ async def anti_insult(bot, message):
         pass
     in_ask = (message.channel.id == acfg.get("channel_id")
               or "ask-gogo" in getattr(message.channel, "name", ""))
-    if in_ask and _looks_like_insult(message.content or ""):
+    if in_ask and _looks_like_strong_insult(message.content or ""):
         pass  # aimed at GOGO: let the AI classify with that context
     elif not _might_be_server_insult(message):
         return False
