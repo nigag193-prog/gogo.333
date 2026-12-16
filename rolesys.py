@@ -418,8 +418,20 @@ async def apology_check(bot, message):
             bot.persist()
     except Exception:
         pending = None
-    if not pending:
-        return False
+    if pending is None:
+        # Stripped with no real roles to record (new member with only
+        # Member/XP roles), or stripped before the apology record
+        # existed: roles_request_check already tells him to say the
+        # phrase, so the phrase must still clear his warns/cycle -
+        # otherwise he apologises exactly as told and still gets
+        # banned on the next 3 warns.
+        try:
+            stripped, _ = _cycle_state(bot, guild, member.id)
+        except Exception:
+            stripped = 0
+        if not stripped:
+            return False
+        pending = []
     roles = [guild.get_role(int(r)) for r in pending if str(r).isdigit()]
     roles = [r for r in roles if r is not None and not r.managed and r < guild.me.top_role]
     try:
