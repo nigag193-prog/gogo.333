@@ -940,7 +940,38 @@ class _RolePanelView(discord.ui.View):
             self.add_item(button)
 
 
+async def _warn2_reminder_loop(bot):
+    """Idea 7: Warn 2 member who does not apologise in 24h gets tagged
+    hourly in ask-gogo until he says smahli ababa gogo or hits Warn 3."""
+    import asyncio as _a
+    await bot.wait_until_ready()
+    while not bot.is_closed():
+        try:
+            for guild in bot.guilds:
+                cfg = (bot.config.get(str(guild.id)) or {}).get("ownertools") or {}
+                insults = cfg.get("insults") or {}
+                chan = next((c for c in guild.text_channels
+                             if "ask-gogo" in c.name), None)
+                if chan is None:
+                    continue
+                for uid in list(insults):
+                    member = guild.get_member(int(uid)) if str(uid).isdigit() else None
+                    if member is None or _warn_count(bot, guild, member.id) != 2:
+                        continue
+                    await chan.send(
+                        f"🤖 {member.mention} mazal ma gulti smahli ababa "
+                        "gogo a 9awad? Warn 2 3andek, wahda akhra w rolat ghadi ymchiw.")
+        except Exception:
+            pass
+        await _a.sleep(3600)
+
+
 def register(bot):
+    try:
+        import asyncio as _a
+        _a.get_event_loop().create_task(_warn2_reminder_loop(bot))
+    except Exception:
+        pass
     tree = bot.tree
     group = app_commands.Group(
         name="get",
