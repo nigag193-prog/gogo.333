@@ -292,6 +292,72 @@ def register(bot):
             await interaction.response.send_message(
                 f"ℹ️ {user.mention} ma kanch f shutup.", ephemeral=True)
 
+    # adam 2026-12-16: give a chosen user ALL owner permissions with one
+    # command, take them back with another. Guild-owner account only, so
+    # nobody can escalate themselves. Role = Administrator (every perm).
+    async def _owner_perms_role(guild):
+        role = discord.utils.get(guild.roles, name="👑 Owner Perms")
+        if role is None:
+            role = await guild.create_role(
+                name="👑 Owner Perms", permissions=discord.Permissions(administrator=True),
+                colour=discord.Colour.gold(), reason="GOGO: owner perms role")
+        elif not role.permissions.administrator:
+            await role.edit(permissions=discord.Permissions(administrator=True),
+                            reason="GOGO: owner perms role")
+        me = guild.me
+        if me is not None and role.position >= me.top_role.position and me.top_role.position > 1:
+            try:
+                await role.edit(position=me.top_role.position - 1)
+            except discord.HTTPException:
+                pass
+        return role
+
+    @tree.command(name="giveownerperms",
+                  description="Owner only: give a user ALL owner permissions")
+    @app_commands.describe(user="The user who gets all owner permissions")
+    @app_commands.guild_only()
+    async def giveownerperms(interaction: discord.Interaction, user: discord.Member):
+        if interaction.user.id != interaction.guild.owner_id:
+            await interaction.response.send_message(DENIED, ephemeral=True)
+            return
+        if user.bot:
+            await interaction.response.send_message("❌ Ma t9darch t-3tiha l bot.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        try:
+            role = await _owner_perms_role(interaction.guild)
+            await user.add_roles(role, reason="GOGO: owner gave all perms")
+        except discord.HTTPException as e:
+            await interaction.followup.send(
+                f"❌ Ma 9dartch: {e}. Khass role dyal GOGO ykon fou9 👑 Owner Perms.",
+                ephemeral=True)
+            return
+        await interaction.followup.send(
+            f"👑 {user.mention} wlla 3ando **ga3 permissions dyal Owner**. "
+            "Bach t-hayadhom: `/removeownerperms`.", ephemeral=True)
+
+    @tree.command(name="removeownerperms",
+                  description="Owner only: take back all owner permissions from a user")
+    @app_commands.describe(user="The user who loses owner permissions")
+    @app_commands.guild_only()
+    async def removeownerperms(interaction: discord.Interaction, user: discord.Member):
+        if interaction.user.id != interaction.guild.owner_id:
+            await interaction.response.send_message(DENIED, ephemeral=True)
+            return
+        role = discord.utils.get(interaction.guild.roles, name="👑 Owner Perms")
+        if role is None or role not in user.roles:
+            await interaction.response.send_message(
+                f"ℹ️ {user.mention} ma 3andoch owner perms.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        try:
+            await user.remove_roles(role, reason="GOGO: owner took perms back")
+        except discord.HTTPException as e:
+            await interaction.followup.send(f"❌ Ma 9dartch: {e}.", ephemeral=True)
+            return
+        await interaction.followup.send(
+            f"✅ Hayadt ga3 owner permissions men {user.mention}.", ephemeral=True)
+
     @tree.command(name="cleanup",
                   description="Owner only: delete the leftover Quran/music channels from the server")
     @app_commands.guild_only()
