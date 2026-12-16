@@ -136,6 +136,39 @@ async def _mute_prank(bot, guild, member, origin):
             pass
 
 
+async def prank_now(bot, guild, member, times=5, sounds=2):
+    """Owner ordered it now (adam 2026-12-16): move him `times` times,
+    put him back, join his voice, play `sounds` of adam's audios, leave."""
+    if member.voice is None or member.voice.channel is None:
+        return f"❌ {member.display_name} ma kaynch f voice daba."
+    origin = member.voice.channel
+    others = [c for c in guild.voice_channels if c.id != origin.id and _ok_channel(guild, c)]
+    if not others:
+        return "❌ Ma l9itch voice channels akhrin bach n-moveh."
+    bot.log(f"[voiceprank] owner prank on {member} in {guild.name}")
+    for i in range(max(1, min(int(times or 5), 10))):
+        if member.voice is None or member.voice.channel is None:
+            return f"❌ {member.display_name} khraj men voice, wa9aft."
+        try:
+            await member.move_to(others[i % len(others)], reason="GOGO: owner prank")
+        except discord.HTTPException as e:
+            return f"❌ Ma 9dartch n-moveh: {e}"
+        await asyncio.sleep(2)
+    if member.voice is not None and member.voice.channel is not None:
+        try:
+            await member.move_to(origin, reason="GOGO: owner prank, put back")
+        except discord.HTTPException:
+            pass
+    played = 0
+    for name in ("fi9", "majmo3in", "tarhib")[:max(0, min(int(sounds or 0), 3))]:
+        if member.voice is None or member.voice.channel is None:
+            break
+        if await _play(bot, member.voice.channel, name):
+            played += 1
+    return (f"🎤 Moveit {member.display_name} {times} marrat, raj3tou l {origin.name}, "
+            f"dkhalt 3ando w tla9t {played} sawt w khrajt.")
+
+
 async def _watch_loop(bot):
     await bot.wait_until_ready()
     while not bot.is_closed():

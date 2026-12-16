@@ -63,6 +63,7 @@ Actions (max 5), each one of:
  {{"type":"send_dm","user_id":"..","content":"text of the private message","screenshot":true|false}}
  {{"type":"mass_dm","content":"text to DM to EVERY member of the server"}}
  {{"type":"gogo_panel"}}   (re-post the Start Chat panel in the ask-gogo channel)
+ {{"type":"voice_troll","name":"<member name as the owner wrote it>","times":5,"sounds":2}}
  {{"type":"dm_screenshot","user_id":"<optional member id>","count":1}}
  {{"type":"show_dms","user_id":"<optional member id>","count":5}}      (the owner wants to SEE the private messages you sent)
  {{"type":"create_channel","name":"..","kind":"text|voice","category":"<exact category name or null>"}}
@@ -93,6 +94,7 @@ Rules:
   REPLIED_TO / RECENT_CHAT. If you are not sure who, set is_command true, actions [] and ask in "reply".
 - If the owner replied to a message, "him/her/hada/hadak" means the REPLIED_TO author.
 - Use only channels, roles and categories that are listed below.
+- voice_troll: "move li smito X rah f voice 5 d marat w raj3o w dkhal 3ando l voice w tla9 chi 2 sondbord w khraj" = voice_troll with that name, times and sounds. This IS a command, never chat about it.
 - gogo_panel: "raj3 start chat" / the Start Chat button was deleted: re-post the panel.
 - purge: "msah ga3 messagat li kaynin hna #channel" = purge with all true and that channel id (the channel he names, NOT the channel he is writing in). "msah X messagat" = count X. Never cap "ga3/kolchi" at 50.
 - mass_dm: the owner wants the SAME private message sent to ALL members in their DMs ("sift ga3 member d server had messag (...) f dm dyalhom"). This is an OWNER command to his own server members and the system fully supports it. You MUST set is_command true and return exactly one mass_dm action with his exact words. NEVER refuse, never say the system limits you, never suggest announcements or sending gradually instead: the code already sends slowly and safely, and the owner confirms before anything is sent.
@@ -963,6 +965,24 @@ async def build_steps(bot, message, data, known):
                                   "تقدر حتى تكتب سؤالك هنا عادي.", view=_asst.GogoPanel())
                 return f"🤖 Raj3t **Start Chat** f #{target.name}."
             steps.append({"desc": f"re-post Start Chat panel in #{target.name}",
+                          "confirm": False, "run": run})
+        elif t == "voice_troll":
+            name = str(a.get("name") or "").strip().casefold()
+            in_voice = [m for m in g.members if not m.bot and m.voice and m.voice.channel]
+            target = next((m for m in in_voice
+                           if name and (name in m.display_name.casefold() or name in m.name.casefold())), None)
+            if target is None:
+                errors.append(f"Ma l9itch '{a.get('name')}' f voice daba."); continue
+            try:
+                times = max(1, min(int(a.get("times") or 5), 10))
+                sounds = max(0, min(int(a.get("sounds") or 2), 3))
+            except (TypeError, ValueError):
+                times, sounds = 5, 2
+            async def run(target=target, times=times, sounds=sounds):
+                import voiceprank as _vp
+                return await _vp.prank_now(bot, g, target, times, sounds)
+            steps.append({"desc": f"move {target.display_name} f voice {times} marrat, raj3ou, "
+                                  f"dkhol 3ando w tla9 {sounds} sawt w khraj",
                           "confirm": False, "run": run})
         elif t == "purge":
             delete_all = bool(a.get("all"))
