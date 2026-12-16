@@ -1652,7 +1652,6 @@ def _register_slash(bot):
 
 
 async def handle(bot, message):
-    _register_slash(bot)
     if not message.guild or message.author.bot:
         return False
     g = message.guild
