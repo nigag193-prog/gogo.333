@@ -400,6 +400,41 @@ def _might_be_server_insult(message):
     return _looks_like_insult(text)
 
 
+async def apology_check(bot, message):
+    """adam 2026-12-16: stripped member who says exactly 'smahli ababa
+    gogo' gets his roles back and warns cleared. Insulting instead earns
+    the next warn through the normal cycle."""
+    if not message.guild or message.author.bot:
+        return False
+    text = re.sub(r"\s+", " ", (message.content or "").strip().casefold()).strip("!.،؟?")
+    if text != "smahli ababa gogo":
+        return False
+    guild = message.guild
+    member = guild.get_member(message.author.id) or message.author
+    try:
+        cfg = bot.config.setdefault(str(guild.id), {}).setdefault("ownertools", {})
+        pending = (cfg.get("apology") or {}).pop(str(member.id), None)
+        if pending is not None:
+            bot.persist()
+    except Exception:
+        pending = None
+    if not pending:
+        return False
+    roles = [guild.get_role(int(r)) for r in pending if str(r).isdigit()]
+    roles = [r for r in roles if r is not None and not r.managed and r < guild.me.top_role]
+    try:
+        if roles:
+            await member.add_roles(*roles, reason="apology: smahli ababa gogo")
+    except discord.HTTPException:
+        pass
+    _reset_warns(bot, guild, member.id)
+    _set_cycle(bot, guild, member.id, 0)
+    await message.channel.send(
+        f"✅ {member.mention} smahna lik a weldi. Raj3t lik rolat dyalek "
+        "w warnat rj3o zero. Ma t3awdch tsab.")
+    return True
+
+
 async def anti_insult(bot, message):
     """GOGO guards the server (adam 2026-12-14): AI-classified insults
     against the server/owner/bot/staff earn a warn; member-vs-member is
@@ -486,6 +521,12 @@ async def _anti_insult_locked(bot, message, guild, member, forced=None):
                                     0xE74C3C)
                 return True
             if others:
+                try:
+                    cfg = bot.config.setdefault(str(guild.id), {}).setdefault("ownertools", {})
+                    cfg.setdefault("apology", {})[str(member.id)] = [r.id for r in others]
+                    bot.persist()
+                except Exception:
+                    pass
                 await member.remove_roles(*others, reason="Warn 3/3: roles stripped")
             if member_role and member_role not in member.roles:
                 await member.add_roles(member_role, reason="Warn 3/3")
@@ -501,7 +542,9 @@ async def _anti_insult_locked(bot, message, guild, member, forced=None):
         text = (f"⚠️ {member.mention} smhli walakin wsalti **3 warnat**, "
                 "hayadt lik ga3 roles w b9at lik ghir **Member** bach "
                 "t-t3allem ma tsabch. Warnat rj3o zero, walakin ila 3awdti "
-                "sabiti w khditi 3 warnat akhrin ghadi **t-tbana** 🔨")
+                "sabiti w khditi 3 warnat akhrin ghadi **t-tbana** 🔨\n"
+                "Ila bghiti n-raj3 lik rolat w n-hsab lik ma b9awch lik "
+                "warnat, goul b sah kima maktouba: **smahli ababa gogo**")
     else:
         try:
             await _set_warn_role(guild, member, count)()
