@@ -39,6 +39,7 @@ INSULT_WORDS = {
     "kalb", "sb", "sbb", "sabb", "t9awd", "9awd", "khra", "zbi",
     "tabon", "9lawi", "bghal", "mkalkh", "mklakh", "khanz", "jahil",
     "weldl9a7ba", "l9a7ba", "7ayawan", "hayawan",
+    "t7wa", "t7wi", "n7wi", "7wi", "t7aw", "mok", "n3l", "la3na",
     "كلب", "حمار", "قحبة", "قحب", "خرا", "وسخ", "متخلف", "غبي", "سير تقود",
     "زامل", "تقود", "بغل", "مكالخ", "جاهل", "خانز", "حيوان",
 }
@@ -336,6 +337,9 @@ async def _classify_insult(bot, message):
 
     lines = [f"Author: {_who(message.author)}",
              f"Message: {message.content[:500]}"]
+    if "ask-gogo" in getattr(message.channel, "name", ""):
+        lines.append("Context: this is the ask-GOGO channel; the author is "
+                     "talking TO GOGO the bot, so an insult here targets 'bot'.")
     if message.mentions:
         lines.append("Mentions: " + ", ".join(_who(m) for m in message.mentions))
     ref = getattr(getattr(message, "reference", None), "resolved", None)
@@ -399,7 +403,16 @@ async def anti_insult(bot, message):
     member = guild.get_member(message.author.id) or message.author
     if _is_owner_founder(guild, member):
         return False
-    if not _might_be_server_insult(message):
+    acfg = {}
+    try:
+        acfg = bot.gcfg(guild).get("assistant") or {}
+    except Exception:
+        pass
+    in_ask = (message.channel.id == acfg.get("channel_id")
+              or "ask-gogo" in getattr(message.channel, "name", ""))
+    if in_ask and _looks_like_insult(message.content or ""):
+        pass  # aimed at GOGO: let the AI classify with that context
+    elif not _might_be_server_insult(message):
         return False
     lock = _warn_locks.setdefault((guild.id, member.id), asyncio.Lock())
     async with lock:
@@ -484,7 +497,15 @@ async def _anti_insult_locked(bot, message, guild, member):
             text = (f"👑 {member.mention} jma3 kark, ma tsabch **Owner** "
                     f"wala ghadi t-tbana. Hadi **Warn {count}/3**.")
         elif target == "bot":
-            text = (f"🤖 {member.mention} ana GOGO, ma tsabnich. "
+            import random as _rnd
+            roast = _rnd.choice([
+                "sir t3allem thdar 3ad aji tsabni a mkalkh",
+                "ana bot w 3andi 3a9l aktar mennek, jma3 kark",
+                "sabni w ghadi takhod warn, hadi hiya l-9a3ida a lmlawi",
+                "ma 3andek ma tdir ghir tsab bot? sir l9a hayat",
+                "kammel hakda w ghadi tb9a ghir b Member a sahbi",
+            ])
+            text = (f"🤖 {member.mention} {roast}. "
                     f"Hadi **Warn {count}/3**.")
         else:
             text = (f"⚠️ {member.mention} ma tsabch server. "
