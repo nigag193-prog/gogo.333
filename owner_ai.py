@@ -1651,10 +1651,49 @@ def _register_slash(bot):
         print(f"[owner] /amr register failed: {e}")
 
 
+_BRING = re.compile(r"\b(jib|jibo|jibou|move|movi|movih|hat|hato|dkhal|dkhlo)\b|جيب|حرك", re.I)
+
+
+async def _bring_to_me(bot, message):
+    """adam 2026-12-16: EVERYONE can tell GOGO 'jib @x liya fin kayn ana'
+    and he moves that member into the asker's voice channel."""
+    if not _BRING.search(message.content or ""):
+        return False
+    targets = [m for m in message.mentions if not m.bot and m.id != message.author.id]
+    if not targets:
+        return False
+    me = message.guild.get_member(message.author.id)
+    if me is None or me.voice is None or me.voice.channel is None:
+        await message.reply("Dkhal l voice l-awwal, 3ad goul liya njib lik chi wahed.",
+                            allowed_mentions=NO_PINGS)
+        return True
+    done, failed = [], []
+    for target in targets[:5]:
+        if target.voice is None or target.voice.channel is None:
+            failed.append(f"{target.display_name} ma kaynch f voice")
+            continue
+        if target.voice.channel.id == me.voice.channel.id:
+            failed.append(f"{target.display_name} deja m3ak")
+            continue
+        try:
+            await target.move_to(me.voice.channel, reason=f"GOGO: {me.display_name} talab yjibou")
+            done.append(target.display_name)
+        except discord.HTTPException:
+            failed.append(f"ma 9dartch n-move {target.display_name}")
+    out = []
+    if done:
+        out.append("✅ Jibt lik " + ", ".join(done) + f" l {me.voice.channel.name}.")
+    out += ["❌ " + f for f in failed]
+    await message.reply("\n".join(out)[:1900], allowed_mentions=NO_PINGS)
+    return True
+
+
 async def handle(bot, message):
     if not message.guild or message.author.bot:
         return False
     g = message.guild
+    if await _bring_to_me(bot, message):
+        return True
     if is_owner(g, message.author):
         pend_key = (g.id, message.channel.id, message.author.id)
         pend = _PENDING.get(pend_key)
