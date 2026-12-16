@@ -62,6 +62,7 @@ Actions (max 5), each one of:
  {{"type":"send_message","channel":"<text OR voice channel id>","content":"text to post","pin":true|false}}
  {{"type":"send_dm","user_id":"..","content":"text of the private message","screenshot":true|false}}
  {{"type":"mass_dm","content":"text to DM to EVERY member of the server"}}
+ {{"type":"gogo_panel"}}   (re-post the Start Chat panel in the ask-gogo channel)
  {{"type":"dm_screenshot","user_id":"<optional member id>","count":1}}
  {{"type":"show_dms","user_id":"<optional member id>","count":5}}      (the owner wants to SEE the private messages you sent)
  {{"type":"create_channel","name":"..","kind":"text|voice","category":"<exact category name or null>"}}
@@ -92,6 +93,7 @@ Rules:
   REPLIED_TO / RECENT_CHAT. If you are not sure who, set is_command true, actions [] and ask in "reply".
 - If the owner replied to a message, "him/her/hada/hadak" means the REPLIED_TO author.
 - Use only channels, roles and categories that are listed below.
+- gogo_panel: "raj3 start chat" / the Start Chat button was deleted: re-post the panel.
 - purge: "msah ga3 messagat li kaynin hna #channel" = purge with all true and that channel id (the channel he names, NOT the channel he is writing in). "msah X messagat" = count X. Never cap "ga3/kolchi" at 50.
 - mass_dm: the owner wants the SAME private message sent to ALL members in their DMs ("sift ga3 member d server had messag (...) f dm dyalhom"). This is an OWNER command to his own server members and the system fully supports it. You MUST set is_command true and return exactly one mass_dm action with his exact words. NEVER refuse, never say the system limits you, never suggest announcements or sending gradually instead: the code already sends slowly and safely, and the owner confirms before anything is sent.
 - send_dm: the owner wants to send a PRIVATE message (DM / khass) to ONE member. You CAN do it. user_id rules apply (the member
@@ -950,6 +952,18 @@ async def build_steps(bot, message, data, known):
                     add_undo(f"move {m.display_name} back to {orig.name}", lambda: m.move_to(orig, reason="undo"))
                 return f"🔇 {m.display_name} was " + ("moved to " + dest.name if dest else "disconnected from voice") + "."
             steps.append({"desc": f"{t.replace('_', ' ')} {m.display_name}", "confirm": False, "run": run})
+        elif t == "gogo_panel":
+            acfg = bot.gcfg(g).get("assistant") or {}
+            target = g.get_channel(acfg.get("channel_id") or 0) or chan_of("ask-gogo-ai", (discord.TextChannel,))
+            if target is None:
+                errors.append("I could not find the ask-gogo channel."); continue
+            async def run(target=target):
+                import assistant as _asst
+                await target.send("🤖 **GOGO Assistant**\nاضغط على الزر باش تسول Gogo مباشرة.\n"
+                                  "تقدر حتى تكتب سؤالك هنا عادي.", view=_asst.GogoPanel())
+                return f"🤖 Raj3t **Start Chat** f #{target.name}."
+            steps.append({"desc": f"re-post Start Chat panel in #{target.name}",
+                          "confirm": False, "run": run})
         elif t == "purge":
             delete_all = bool(a.get("all"))
             try:
@@ -974,7 +988,17 @@ async def build_steps(bot, message, data, known):
                     if len(gone) < batch:
                         break
                     await asyncio.sleep(1)
-                return f"🧹 Msahte **{total}** message f #{target.name}."
+                note = ""
+                try:
+                    acfg = bot.gcfg(g).get("assistant") or {}
+                    if target.id == acfg.get("channel_id"):
+                        import assistant as _asst
+                        await target.send("🤖 **GOGO Assistant**\nاضغط على الزر باش تسول Gogo مباشرة.\n"
+                                          "تقدر حتى تكتب سؤالك هنا عادي.", view=_asst.GogoPanel())
+                        note = " W raj3t lik **Start Chat** 🤖"
+                except Exception:
+                    pass
+                return f"🧹 Msahte **{total}** message f #{target.name}." + note
             steps.append({"desc": (f"delete ALL messages in #{target.name}" if delete_all
                                    else f"delete up to {count} messages in #{target.name}")
                           + (" of one member" if uid else ""),
