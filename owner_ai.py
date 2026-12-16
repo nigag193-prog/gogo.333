@@ -301,8 +301,19 @@ def _mass_dm_content(text):
     if not (_MASS_SEND.search(t) and _MASS_ALL.search(t) and _MASS_DM.search(t)):
         return None
     m = re.search(r"\((.+)\)", t, re.S) or re.search(r"[\"«“](.+?)[\"»”]", t, re.S) \
+        or re.search(r"\b(?:golihom|goulihom|golhom|goulhom|qolihom|gol\s+lihom|goul\s+lihom)\b[:\s-]*(.+)$", t, re.S | re.I) \
         or re.search(r":\s*(.+)$", t, re.S)
     content = m.group(1).strip() if m else ""
+    if not content:
+        # no parentheses/quotes/colon: "sift ga3 members f dm dkhalna rob run"
+        # used to fall through to the AI, which refused it again. Take what
+        # follows the dm mention; the confirm plan shows it before any send,
+        # so a wrong grab costs adam one "la", never a wrong message.
+        m = re.search(r"\bdm\b(.*)$", t, re.S | re.I)
+        rest = (m.group(1) if m else "").strip(" :,-?!")
+        rest = re.sub(r"^(?:dyalhom|dyaloum|dyalou|golihom|goulihom|bli|anna)\b[:\s-]*", "", rest, flags=re.I).strip()
+        if rest.casefold() not in ("", "dyalhom", "dyaloum"):
+            content = rest
     return content[:1800] or None
 
 
@@ -821,7 +832,7 @@ async def build_steps(bot, message, data, known):
                     pass
                 return (f"📩 Sift l-message l **{sent}** member f DM dyalhom"
                         + (f" ({closed} DM dyalhom msdoud)" if closed else "") + f":\n{_quote(text_dm)}")
-            steps.append({"desc": f"mass DM to {len(targets)} members: {text_dm[:80]}",
+            steps.append({"desc": f"mass DM to {len(targets)} members:\n{text_dm}",
                           "confirm": True, "run": run})
         elif t == "dm_screenshot":
             uid = None
