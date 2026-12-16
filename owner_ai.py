@@ -46,8 +46,8 @@ _last_cmd, _last_refuse = {}, {}
 _PENDING = {}   # (guild, channel, user) -> (expiry, steps, token) awaiting adam's 'ah'; token makes each plan single-use
 
 NAME_RE = re.compile(r"^\s*(?:@?gogo|غوغو|قوقو)(?=[\s,:،!?-]|$)[\s,:،!?-]*", re.I)
-ADMIN_VERBS = re.compile(r"(warn|kick|\bban\b|timeout|\bmute\b|purge|hbat|habt|hayd|7ayd|tard|اطرد|طرد|حظر|تحذير|حيد|هبط|وارن)", re.I)
-ADMIN_CONTEXT = re.compile(r"(chanel|channel|role|rol\b|رول|شانل|قناة)", re.I)
+ADMIN_VERBS = re.compile(r"(warn|kick|\bban\b|timeout|\bmute\b|purge|hbat|habt|hayd|7ayd|tard|rad|raj3|rj3|zid|3ti|msah|move|movi|اطرد|طرد|حظر|تحذير|حيد|هبط|وارن|رجع|زيد|عطي|مسح)", re.I)
+ADMIN_CONTEXT = re.compile(r"(chanel|channel|role|rol|رول|شانل|قناة|voice|server|member|permission|perm)", re.I)
 
 SYSTEM = """You are GOGO, the AI assistant of the Discord server "{server}". You are talking to the SERVER OWNER
 (verified by code). He speaks Moroccan Darija (Latin or Arabic script, his own spellings) and expects you to
@@ -70,6 +70,7 @@ Actions (max 5), each one of:
  {{"type":"add_roles","user_id":"..","roles":["exact role name"]}}   (permanent only: for a limited time use temp_role)
  {{"type":"remove_roles","user_id":"..","roles":["exact role name"]}}   (or "all": true instead of "roles")
  {{"type":"keep_only_roles","user_id":"..","roles":["Member","Legend"]}}   (remove ALL his roles except these, add these if missing)
+ {{"type":"restore_roles","user_id":".."}}   (give back the roles he had before GOGO removed them)
  {{"type":"send_message","channel":"<text OR voice channel id>","content":"text to post","pin":true|false}}
  {{"type":"send_dm","user_id":"..","content":"text of the private message","screenshot":true|false}}
  {{"type":"mass_dm","content":"text to DM to EVERY member of the server"}}
@@ -105,6 +106,7 @@ Rules:
   REPLIED_TO / RECENT_CHAT. If you are not sure who, set is_command true, actions [] and ask in "reply".
 - If the owner replied to a message, "him/her/hada/hadak" means the REPLIED_TO author.
 - Use only channels, roles and categories that are listed below.
+- restore_roles: "raj3lo rolat li kano 3ando" = restore_roles (GOGO keeps a record of removed roles).
 - keep_only_roles: "hayid hada ga3 rolat khali lih gha member w legend" = keep_only_roles with exactly those kept roles. Never turn it into add_roles.
 - voice_troll: "move li smito X rah f voice 5 d marat w raj3o w dkhal 3ando l voice w tla9 chi 2 sondbord w khraj" = voice_troll with that name, times and sounds. This IS a command, never chat about it.
 - gogo_panel: "raj3 start chat" / the Start Chat button was deleted: re-post the panel.
@@ -793,6 +795,7 @@ async def build_steps(bot, message, data, known):
                         add_undo(f"take {', '.join(r.name for r in new)} back from {m.display_name}",
                                  lambda: m.remove_roles(*new, reason="undo"))
                 else:
+                    _save_role_record(bot, g, m)
                     had = [r for r in roles if r in m.roles]
                     await m.remove_roles(*roles, reason="owner via GOGO")
                     if had:
@@ -814,6 +817,7 @@ async def build_steps(bot, message, data, known):
             remove = [r for r in m.roles if not r.is_default() and not r.managed
                       and r < me.top_role and r not in keep]
             async def run(m=m, keep=keep, remove=remove):
+                _save_role_record(bot, g, m)
                 if remove:
                     await m.remove_roles(*remove, reason="owner via GOGO: keep only")
                 missing = [r for r in keep if r not in m.roles]
@@ -827,6 +831,24 @@ async def build_steps(bot, message, data, known):
             steps.append({"desc": f"hayad ga3 rolat {m.display_name} ({len(remove)}), "
                                   f"khali lih ghir " + ", ".join(r.name for r in keep),
                           "confirm": True, "run": run})
+        elif t == "restore_roles":
+            m, err = member_of(a)
+            if err: errors.append(err); continue
+            rec = (((bot.config.get(str(g.id)) or {}).get("ownertools") or {})
+                   .get("role_record") or {}).get(str(m.id)) or []
+            roles = [g.get_role(int(r)) for r in rec if str(r).isdigit()]
+            roles = [r for r in roles if r is not None and not r.managed and r < me.top_role]
+            if not roles:
+                errors.append(f"Ma 3andi ta record dyal rolat {m.display_name}."); continue
+            async def run(m=m, roles=roles):
+                missing = [r for r in roles if r not in m.roles]
+                if missing:
+                    await m.add_roles(*missing, reason="owner via GOGO: restore roles")
+                return (f"🎭 Raj3t l {m.display_name} rolat li kano 3ando: "
+                        + ", ".join(r.name for r in roles) + ".")
+            steps.append({"desc": f"raj3 l {m.display_name} rolat li kano 3ando: "
+                                  + ", ".join(r.name for r in roles),
+                          "confirm": False, "run": run})
         elif t == "send_message":
             # voice/stage channels have a text chat too: the owner often
             # says "sir l HERMANOS 2 w goul lihom..." meaning that chat
@@ -1635,6 +1657,17 @@ class _FakeMessage:
             await self._inter.followup.send(content, ephemeral=True, **kw)
 
 
+def _save_role_record(bot, guild, member):
+    """Remember a member's roles before GOGO removes any (adam 2026-12-16)."""
+    try:
+        cfg = bot.config.setdefault(str(guild.id), {}).setdefault("ownertools", {})
+        rec = cfg.setdefault("role_record", {})
+        rec[str(member.id)] = [r.id for r in member.roles if not r.is_default()]
+        bot.persist()
+    except Exception:
+        pass
+
+
 def _register_slash(bot):
     global _slash_done
     if _slash_done:
@@ -1739,8 +1772,8 @@ async def handle(bot, message):
         k = (g.id, message.author.id)
         if time.time() - _last_refuse.get(k, 0) > 10:
             _last_refuse[k] = time.time()
-            await message.reply("😎 هاد الأوامر غير الـ **Owner** ديال السيرفر اللي يقدر يعطيني إياها. "
-                                "سير تولي Owner وتعال نقودو! 😄 server hermanos a9wad server",
+            await message.reply("😎 Ma3andakch acces bach tgoli chno ndir. "
+                                "Had commandes ghir Owner li y9dar y3tihom liya.",
                                 allowed_mentions=NO_PINGS)
         return True
     return False
