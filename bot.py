@@ -865,6 +865,8 @@ class ServerBot(discord.Client):
     async def on_message(self, message):
         if message.author.bot or not message.guild:
             return
+        if await rolesys.anti_insult(self, message):
+            return
         await assistant.on_message(self, message)
         try:
             import gogomember
@@ -892,8 +894,6 @@ class ServerBot(discord.Client):
                 return
         except Exception as e:
             self.log(f"[antiraid] error: {e}")
-        if await rolesys.anti_insult(self, message):
-            return
         if await self.check_antispam(message):
             return
         if await antispam_guard.on_message(self, message):

@@ -9,7 +9,7 @@ import discord
 import requests
 from discord import app_commands
 
-CATCH = "server hermanos a9wad server"          # forced catchphrase in every reply
+CATCH = ""          # adam 2026-12-16: no forced catchphrase
 COOLDOWN = 5.0                                     # seconds between questions per user
 # Newest first; each is tried until one answers (quota / overload / retired).
 # lite first: the big flash models hit HTTP 503 "high demand" (adam's log
@@ -23,7 +23,6 @@ Rules:
 - ALWAYS reply in Moroccan Darija in Latin letters (bhal hakda), NEVER Arabic script, whatever language the user writes in (adam 2026-12-16).
 - Base your answers on the server info below (channels, roles, rules). If the answer is
   not there, say honestly that you don't know and point to the support/ticket channel.
-- In EVERY reply, include the exact phrase "{catch}" naturally, like a catchphrase.
 - Be friendly, funny, with a gamer vibe. Keep it short (2-5 sentences).
 - Never invent channels or roles that are not listed below.
 - Output ONLY a JSON object: {{"reply": "<your answer>", "give_role": <exact name of ONE role from the
