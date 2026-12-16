@@ -498,13 +498,23 @@ async def _anti_insult_locked(bot, message, guild, member):
                     f"wala ghadi t-tbana. Hadi **Warn {count}/3**.")
         elif target == "bot":
             import random as _rnd
-            roast = _rnd.choice([
-                "sir t3allem thdar 3ad aji tsabni a mkalkh",
-                "ana bot w 3andi 3a9l aktar mennek, jma3 kark",
-                "sabni w ghadi takhod warn, hadi hiya l-9a3ida a lmlawi",
-                "ma 3andek ma tdir ghir tsab bot? sir l9a hayat",
-                "kammel hakda w ghadi tb9a ghir b Member a sahbi",
-            ])
+            # adam 2026-12-16: GOGO insults back in his style, then warn;
+            # stronger at warn 2, warn 3 strips roles (warn cycle).
+            if count >= 2:
+                roast = _rnd.choice([
+                    "t3awd tsab nhwi zaml bok, hadi warn joj a weld l9",
+                    "skt a l9awad, warn joj w ba9i wahda w ghadi ythaydo lik rolat",
+                    "nhwi mol awld l9 a zamel, kammel w ghadi tb9a ghir b Member",
+                    "a lmlawi, warn joj, mara akhra w rolat ghadi ymchiw",
+                ])
+            else:
+                roast = _rnd.choice([
+                    "nhwi mol awld l9 a zamel, skt a l9awad",
+                    "sir t7wa a weld l9, ana GOGO machi sahbek",
+                    "nhwi mok a zamel, jma3 kark w skt",
+                    "a l9awad, tsabni w takhod warn, hakda l9a3ida",
+                    "skt a mkalkh, nhwi zaml bok ila 3awdtiha",
+                ])
             text = (f"🤖 {member.mention} {roast}. "
                     f"Hadi **Warn {count}/3**.")
         else:
