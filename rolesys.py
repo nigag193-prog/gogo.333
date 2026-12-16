@@ -436,6 +436,7 @@ async def apology_check(bot, message):
             bot.persist()
     except Exception:
         pending = None
+    warn2_apology = False
     if pending is None:
         # Stripped with no real roles to record (new member with only
         # Member/XP roles), or stripped before the apology record
@@ -448,7 +449,12 @@ async def apology_check(bot, message):
         except Exception:
             stripped = 0
         if not stripped:
-            return False
+            # Idea 7: the Warn 2 reminder tells him to say the phrase,
+            # so saying it at Warn 2 must clear the warns and stop the
+            # hourly tags - otherwise he obeys and nothing happens.
+            if _warn_count(bot, guild, member.id) != 2:
+                return False
+            warn2_apology = True
         pending = []
     try:
         cfg2 = bot.config.setdefault(str(guild.id), {}).setdefault("ownertools", {})
@@ -458,8 +464,9 @@ async def apology_check(bot, message):
         done = int(prog.get(str(member.id), 0)) + 1
         if done < need:
             prog[str(member.id)] = done
-            # put pending back until all apologies said
-            cfg2.setdefault("apology", {})[str(member.id)] = pending
+            if not warn2_apology:
+                # put pending back until all apologies said
+                cfg2.setdefault("apology", {})[str(member.id)] = pending
             bot.persist()
             await message.channel.send(
                 f"🤖 {member.mention} mazal {need - done} a zamel. Sabti "
@@ -467,6 +474,7 @@ async def apology_check(bot, message):
             return True
         prog.pop(str(member.id), None)
         cfg2.get("insults", {}).pop(str(member.id), None)
+        cfg2.get("warn2_since", {}).pop(str(member.id), None)
         cfg2.setdefault("last_apology", {})[str(member.id)] = time.time()
         bot.persist()
     except Exception:
@@ -480,6 +488,16 @@ async def apology_check(bot, message):
         pass
     _reset_warns(bot, guild, member.id)
     _set_cycle(bot, guild, member.id, 0)
+    if warn2_apology:
+        try:
+            await _set_warn_role(guild, member, 0)()
+        except Exception:
+            pass
+        await message.channel.send(
+            f"✅ {member.mention} hanya, warnat rj3o zero w ma ghadi "
+            "n-b9a n-tagik. Ms ila sabti tani f nafs sa3a, warn double "
+            "a zamel.")
+        return True
     await message.channel.send(
         f"✅ {member.mention} hanya, raj3t lik rolat dyalek w warnat rj3o "
         "zero. Ms hani ghadi n-hsab lik warnat 3awd, w kol mara tji "
@@ -583,6 +601,16 @@ async def _anti_insult_locked(bot, message, guild, member, forced=None):
     except Exception:
         pass
     count = _warn_count(bot, guild, member.id)
+    try:
+        cfg = bot.config.setdefault(str(guild.id), {}).setdefault("ownertools", {})
+        if count == 2:
+            # Idea 7 clock starts when he reaches Warn 2, not at restart.
+            cfg.setdefault("warn2_since", {})[str(member.id)] = time.time()
+        elif count >= 3:
+            cfg.get("warn2_since", {}).pop(str(member.id), None)
+        bot.persist()
+    except Exception:
+        pass
     member_role = _member_role(guild)
     if count >= 3:
         others = [r for r in member.roles
@@ -958,6 +986,15 @@ async def _warn2_reminder_loop(bot):
                     member = guild.get_member(int(uid)) if str(uid).isdigit() else None
                     if member is None or _warn_count(bot, guild, member.id) != 2:
                         continue
+                    since = (cfg.get("warn2_since") or {}).get(str(uid))
+                    if not since:
+                        # Warn 2 from before this record existed: start
+                        # his 24h now instead of tagging him at restart.
+                        cfg.setdefault("warn2_since", {})[str(uid)] = time.time()
+                        bot.persist()
+                        continue
+                    if time.time() - float(since) < 86400:
+                        continue
                     await chan.send(
                         f"🤖 {member.mention} mazal ma gulti smahli ababa "
                         "gogo a 9awad? Warn 2 3andek, wahda akhra w rolat ghadi ymchiw.")
@@ -966,12 +1003,24 @@ async def _warn2_reminder_loop(bot):
         await _a.sleep(3600)
 
 
+_warn2_loop_started = False
+
+
 def register(bot):
-    try:
-        import asyncio as _a
-        _a.get_event_loop().create_task(_warn2_reminder_loop(bot))
-    except Exception:
-        pass
+    # register() runs in ServerBot.__init__, before bot.run(): there is
+    # no running event loop yet, so a task created here would sit on a
+    # dead loop and idea 7 would never tag anyone. Start it on the
+    # first on_ready instead, like gogolife does.
+    original_on_ready = bot.on_ready
+
+    async def on_ready():
+        global _warn2_loop_started
+        await original_on_ready()
+        if not _warn2_loop_started:
+            _warn2_loop_started = True
+            asyncio.create_task(_warn2_reminder_loop(bot))
+
+    bot.on_ready = on_ready
     tree = bot.tree
     group = app_commands.Group(
         name="get",
