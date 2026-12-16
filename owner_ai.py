@@ -1583,16 +1583,12 @@ async def owner_command(bot, message, text, in_gogo):
             _PENDING.pop(pend_key, None)
     view = confirm_view(g, _do, timeout=300, yes_label="✅ Ah, hadchi li 9sadt",
                         no_label="❌ La", on_no=_cancel)
-    # adam 2026-12-16: the plan must be visible to HIM ONLY, so only he
-    # accepts/refuses - send it in his DMs, not in the public channel.
+    # adam 2026-12-16: plan visible to HIM ONLY like a slash-command reply
+    # (ephemeral, then gone). Discord only allows that via an interaction,
+    # so /amr orders get it; chat orders fall back to the channel.
     plan_text = (f"Fhamt men message dyalek:\n{plan}\n\nWach hadchi li bghiti? "
-                 f"Klik ✅ wla ❌ hna, wla goul **ah** f server.\n{err_text}").strip()[:1900]
-    try:
-        await message.author.send(plan_text, view=view, allowed_mentions=NO_PINGS)
-        await message.reply("📩 Sift lik l-plan f prive, ghir nta li ghadi tchoufou.",
-                            allowed_mentions=NO_PINGS, delete_after=15)
-    except discord.HTTPException:
-        await message.reply(plan_text, view=view, allowed_mentions=NO_PINGS)
+                 f"Klik ✅ wla ❌, wla goul **ah**.\n{err_text}").strip()[:1900]
+    await message.reply(plan_text, view=view, allowed_mentions=NO_PINGS)
     return True
 
 
@@ -1604,7 +1600,51 @@ _YES = ("ah", "ahh", "ah hadchi", "ah hadchi li 9sadt", "ah hadchi li bghit", "h
 _NO = ("la", "la la", "la 7bes", "la ma dirch", "ma dirch", "no", "non", "7bes", "hbes", "safi la", "لا", "❌")
 
 
+_slash_done = False
+
+
+class _FakeMessage:
+    """Wraps a slash interaction so owner_command can reply ephemerally."""
+    def __init__(self, inter, text):
+        self.guild = inter.guild
+        self.channel = inter.channel
+        self.author = inter.user
+        self.content = text
+        self.mentions = []
+        self.reference = None
+        self._inter = inter
+        self._first = True
+
+    async def reply(self, content=None, **kw):
+        kw.pop("delete_after", None)
+        if self._first:
+            self._first = False
+            await self._inter.edit_original_response(content=content, **kw)
+        else:
+            await self._inter.followup.send(content, ephemeral=True, **kw)
+
+
+def _register_slash(bot):
+    global _slash_done
+    if _slash_done:
+        return
+    _slash_done = True
+    try:
+        @bot.tree.command(name="amr", description="Owner: order GOGO in Darija, plan shown only to you")
+        async def amr(inter: discord.Interaction, order: str):
+            if not inter.guild or not is_owner(inter.guild, inter.user):
+                await inter.response.send_message("Had commande ghir Owner.", ephemeral=True)
+                return
+            await inter.response.defer(ephemeral=True, thinking=True)
+            fake = _FakeMessage(inter, order)
+            if not await owner_command(bot, fake, order, True):
+                await inter.edit_original_response(content="Ma fhamtch had l-order, 3awd goulha b tari9a akhra.")
+    except Exception as e:
+        print(f"[owner] /amr register failed: {e}")
+
+
 async def handle(bot, message):
+    _register_slash(bot)
     if not message.guild or message.author.bot:
         return False
     g = message.guild
