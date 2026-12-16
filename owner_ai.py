@@ -1583,10 +1583,16 @@ async def owner_command(bot, message, text, in_gogo):
             _PENDING.pop(pend_key, None)
     view = confirm_view(g, _do, timeout=300, yes_label="✅ Ah, hadchi li 9sadt",
                         no_label="❌ La", on_no=_cancel)
-    await message.reply(
-        f"Fhamt men message dyalek:\n{plan}\n\nWach hadchi li bghiti? "
-        f"Goul **ah** wla klik ✅ w ghadi ndirhom.\n{err_text}".strip()[:1900],
-        view=view, allowed_mentions=NO_PINGS)
+    # adam 2026-12-16: the plan must be visible to HIM ONLY, so only he
+    # accepts/refuses - send it in his DMs, not in the public channel.
+    plan_text = (f"Fhamt men message dyalek:\n{plan}\n\nWach hadchi li bghiti? "
+                 f"Klik ✅ wla ❌ hna, wla goul **ah** f server.\n{err_text}").strip()[:1900]
+    try:
+        await message.author.send(plan_text, view=view, allowed_mentions=NO_PINGS)
+        await message.reply("📩 Sift lik l-plan f prive, ghir nta li ghadi tchoufou.",
+                            allowed_mentions=NO_PINGS, delete_after=15)
+    except discord.HTTPException:
+        await message.reply(plan_text, view=view, allowed_mentions=NO_PINGS)
     return True
 
 
