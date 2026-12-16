@@ -266,7 +266,8 @@ def _llm(key, system, question, max_tokens=2500):
     # Owner commands get the STRONGEST model first (adam 2026-12-16:
     # "khasna nTawro 3a9liyto ysali dki w yfar9 bin kolch"); lite is only
     # the fast fallback. Ask GOGO for members stays lite-first for speed.
-    strong = sorted(assistant.MODELS, key=lambda m: ("lite" in m, m))
+    pref = ["gemini-3.8-flash", "gemini-3.6-flash"]
+    strong = [m for m in pref if m in assistant.MODELS] + [m for m in assistant.MODELS if m not in pref]
     models = [m for m in strong if _slow.get(m, 0) <= started] or strong
     for model in models:
         if time.time() - started > TOTAL_BUDGET:
