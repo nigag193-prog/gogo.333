@@ -36,6 +36,7 @@ OWNER_CHANNEL_RE = re.compile(r"owner", re.I)                            # voice
 SHUTUP_PHRASE = "sir hta traba w t3raf thdar 3ad twali tktb"
 CLUTTER_RE = re.compile(r"quran|music", re.I)                            # leftover Quran / music channels
 DENIED = "❌ Ma3andkch permission. Had l-commande ghir l-owner li y9dar y-dirha."
+OWNER_PERMS_ROLE = "👑 Owner Perms"   # /giveownerperms role (Administrator)
 
 
 def _cfg(bot, guild):
@@ -211,8 +212,79 @@ class _ConfirmCleanup(discord.ui.View):
         await interaction.response.edit_message(content="✅ T-cancelat. Ma t7ayed walou.", view=None)
 
 
+async def _owner_perms_executor(guild, member_id, role_ids):
+    """Who just added/removed the Owner Perms role, from a FRESH audit
+    entry for this member mentioning that role. None when the audit log
+    cannot tell (no View Audit Log, or the entry has not landed yet)."""
+    for delay in (1.2, 3.0):                       # audit entries land late
+        await asyncio.sleep(delay)
+        try:
+            async for entry in guild.audit_logs(
+                    limit=10, action=discord.AuditLogAction.member_role_update):
+                if (discord.utils.utcnow() - entry.created_at).total_seconds() > 30:
+                    break
+                if getattr(entry.target, "id", None) != member_id:
+                    continue
+                touched = {r.id for side in ("before", "after")
+                           for r in (getattr(getattr(entry, side, None), "roles", None) or [])}
+                if touched and not (touched & role_ids):
+                    continue
+                return entry.user
+        except discord.HTTPException:
+            return None
+    return None
+
+
+async def _owner_perms_guard(bot, before, after):
+    """👑 Owner Perms may only change hands through the guild owner:
+    /giveownerperms + /removeownerperms (executor = GOGO) or adam himself
+    in Discord settings. Without this, anyone with Administrator -- the
+    holder included -- could hand the role to a friend in Server Settings
+    and bypass "gha owner d server". Unknown executor (audit log
+    unreadable) is left alone rather than guessed at, same as the other
+    guards; that is why GOGO needs View Audit Log."""
+    added = [r for r in after.roles if r not in before.roles and r.name == OWNER_PERMS_ROLE]
+    removed = [r for r in before.roles if r not in after.roles and r.name == OWNER_PERMS_ROLE]
+    if not added and not removed:
+        return
+    guild = after.guild
+    who = await _owner_perms_executor(guild, after.id, {r.id for r in added + removed})
+    if who is None or who.id == guild.owner_id or (bot.user and who.id == bot.user.id):
+        return
+    try:
+        if added:
+            await after.remove_roles(*added, reason="Owner Perms: only the server owner may give it")
+            result = "hayadtou lih"
+        else:
+            await after.add_roles(*removed, reason="Owner Perms: only the server owner may take it")
+            result = "raj3tou lih"
+    except discord.HTTPException as e:
+        result = f"ma 9dartch ({e}); khass role dyal GOGO ykon fou9 {OWNER_PERMS_ROLE}"
+    bot.log(f"[ownerperms] {who} tried to change {OWNER_PERMS_ROLE} on {after}: {result}")
+    try:
+        await bot.event_log(guild, "mod", "👑 Owner Perms guard",
+                            f"{who.mention} hawel y-badal **{OWNER_PERMS_ROLE}** dyal "
+                            f"{after.mention} — {result}. Ghir owner dyal server li y9dar.",
+                            0xE74C3C)
+    except Exception:
+        pass
+
+
 def register(bot):
     tree = bot.tree
+
+    # Chain onto on_member_update without replacing the handlers other
+    # modules (protection, rolesys via bot.py) already installed.
+    _orig_member_update = getattr(bot, "on_member_update", None)
+
+    async def _member_update_with_owner_perms_guard(before, after):
+        try:
+            if _orig_member_update:
+                await _orig_member_update(before, after)
+        finally:
+            asyncio.create_task(_owner_perms_guard(bot, before, after))
+
+    bot.on_member_update = _member_update_with_owner_perms_guard
 
     @tree.command(name="removeallroles",
                   description="Owner only: remove every role from everyone (Owner/Founder keep theirs)")
@@ -292,29 +364,11 @@ def register(bot):
             await interaction.response.send_message(
                 f"ℹ️ {user.mention} ma kanch f shutup.", ephemeral=True)
 
-    # adam 2026-12-16: give a chosen user ALL owner permissions with one
-    # command, take them back with another. Guild-owner account only, so
-    # nobody can escalate themselves. Role = Administrator (every perm).
-    async def _owner_perms_role(guild):
-        role = discord.utils.get(guild.roles, name="👑 Owner Perms")
-        if role is None:
-            role = await guild.create_role(
-                name="👑 Owner Perms", permissions=discord.Permissions(administrator=True),
-                colour=discord.Colour.gold(), reason="GOGO: owner perms role")
-        elif not role.permissions.administrator:
-            await role.edit(permissions=discord.Permissions(administrator=True),
-                            reason="GOGO: owner perms role")
-        me = guild.me
-        if me is not None and role.position >= me.top_role.position and me.top_role.position > 1:
-            try:
-                await role.edit(position=me.top_role.position - 1)
-            except discord.HTTPException:
-                pass
-        return role
-
+    # adam 2026-12-16: permission to TALK TO GOGO like the owner (owner
+    # commands in Darija), NOT server Administrator. Guild owner only.
     @tree.command(name="giveownerperms",
-                  description="Owner only: give a user ALL owner permissions")
-    @app_commands.describe(user="The user who gets all owner permissions")
+                  description="Owner only: let a user give GOGO owner commands like you")
+    @app_commands.describe(user="The user who may command GOGO like the owner")
     @app_commands.guild_only()
     async def giveownerperms(interaction: discord.Interaction, user: discord.Member):
         if interaction.user.id != interaction.guild.owner_id:
@@ -323,40 +377,34 @@ def register(bot):
         if user.bot:
             await interaction.response.send_message("❌ Ma t9darch t-3tiha l bot.", ephemeral=True)
             return
-        await interaction.response.defer(ephemeral=True)
-        try:
-            role = await _owner_perms_role(interaction.guild)
-            await user.add_roles(role, reason="GOGO: owner gave all perms")
-        except discord.HTTPException as e:
-            await interaction.followup.send(
-                f"❌ Ma 9dartch: {e}. Khass role dyal GOGO ykon fou9 👑 Owner Perms.",
-                ephemeral=True)
-            return
-        await interaction.followup.send(
-            f"👑 {user.mention} wlla 3ando **ga3 permissions dyal Owner**. "
-            "Bach t-hayadhom: `/removeownerperms`.", ephemeral=True)
+        cfg = _cfg(bot, interaction.guild)
+        ids = cfg.setdefault("gogo_owners", [])
+        if user.id not in ids:
+            ids.append(user.id)
+            bot.persist()
+        await interaction.response.send_message(
+            f"👑 {user.mention} wlla y9dar y-hdar m3a GOGO w y-3tih commandes bhalek. "
+            "Ma 3andoch Administrator dyal server. Bach t-hayadha: `/removeownerperms`.",
+            ephemeral=True)
 
     @tree.command(name="removeownerperms",
-                  description="Owner only: take back all owner permissions from a user")
-    @app_commands.describe(user="The user who loses owner permissions")
+                  description="Owner only: user may no longer command GOGO like the owner")
+    @app_commands.describe(user="The user who loses GOGO owner-command permission")
     @app_commands.guild_only()
     async def removeownerperms(interaction: discord.Interaction, user: discord.Member):
         if interaction.user.id != interaction.guild.owner_id:
             await interaction.response.send_message(DENIED, ephemeral=True)
             return
-        role = discord.utils.get(interaction.guild.roles, name="👑 Owner Perms")
-        if role is None or role not in user.roles:
+        cfg = _cfg(bot, interaction.guild)
+        ids = cfg.setdefault("gogo_owners", [])
+        if user.id in ids:
+            ids.remove(user.id)
+            bot.persist()
             await interaction.response.send_message(
-                f"ℹ️ {user.mention} ma 3andoch owner perms.", ephemeral=True)
-            return
-        await interaction.response.defer(ephemeral=True)
-        try:
-            await user.remove_roles(role, reason="GOGO: owner took perms back")
-        except discord.HTTPException as e:
-            await interaction.followup.send(f"❌ Ma 9dartch: {e}.", ephemeral=True)
-            return
-        await interaction.followup.send(
-            f"✅ Hayadt ga3 owner permissions men {user.mention}.", ephemeral=True)
+                f"✅ {user.mention} ma b9ach y9dar y-commandi GOGO bhalek.", ephemeral=True)
+        else:
+            await interaction.response.send_message(
+                f"ℹ️ {user.mention} ma 3andoch had permission.", ephemeral=True)
 
     @tree.command(name="cleanup",
                   description="Owner only: delete the leftover Quran/music channels from the server")

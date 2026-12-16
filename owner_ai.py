@@ -164,9 +164,20 @@ def _env(name, default=""):
     return val or default
 
 
+_BOT = None
+
+
 def owner_ids(guild):
     ids = {guild.owner_id}
     ids |= {int(x) for x in re.split(r"[,\s]+", _env("GOGO_ADMIN_IDS")) if x.isdigit()}
+    # adam 2026-12-16: users HE gave "permission to talk to GOGO like me"
+    # via /giveownerperms - GOGO commands only, NOT server Administrator.
+    if _BOT is not None:
+        try:
+            extra = ((_BOT.config.get(str(guild.id)) or {}).get("ownertools") or {}).get("gogo_owners") or []
+            ids |= {int(x) for x in extra if str(x).isdigit()}
+        except Exception:
+            pass
     return ids
 
 
@@ -1689,6 +1700,8 @@ async def _bring_to_me(bot, message):
 
 
 async def handle(bot, message):
+    global _BOT
+    _BOT = bot
     if not message.guild or message.author.bot:
         return False
     g = message.guild
