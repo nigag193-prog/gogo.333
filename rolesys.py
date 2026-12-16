@@ -414,13 +414,20 @@ async def anti_insult(bot, message):
         pass  # aimed at GOGO: let the AI classify with that context
     elif not _might_be_server_insult(message):
         return False
+    # Deterministic: insult word aimed at GOGO in his channel = bot target,
+    # no AI vote (adam 2026-12-16: "w dak zaml gogo" got no warn).
+    forced = None
+    if in_ask and _looks_like_insult(message.content or "") and (
+            "gogo" in (message.content or "").casefold()
+            or any(m.id == guild.me.id for m in message.mentions)):
+        forced = "bot"
     lock = _warn_locks.setdefault((guild.id, member.id), asyncio.Lock())
     async with lock:
-        return await _anti_insult_locked(bot, message, guild, member)
+        return await _anti_insult_locked(bot, message, guild, member, forced)
 
 
-async def _anti_insult_locked(bot, message, guild, member):
-    target = await _classify_insult(bot, message)
+async def _anti_insult_locked(bot, message, guild, member, forced=None):
+    target = forced or await _classify_insult(bot, message)
     if target in ("none", "member"):
         return False                    # normal member banter: allowed
     try:
