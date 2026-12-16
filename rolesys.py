@@ -40,6 +40,15 @@ INSULT_WORDS = {
     "tabon", "9lawi", "bghal", "mkalkh", "mklakh", "khanz", "jahil",
     "weldl9a7ba", "l9a7ba", "7ayawan", "hayawan",
     "t7wa", "t7wi", "n7wi", "7wi", "t7aw", "mok", "n3l", "la3na",
+    # famous Darija saban (adam 2026-12-16): any of these aimed at GOGO
+    # in his channel = roast + warn, no AI vote.
+    "waldl9", "weldl9", "waldl9a7ba", "weldl9a7ba", "l9a7ba", "9a7ba",
+    "nhwi", "yhwi", "thwi", "7way", "zamlbok", "zamelbok", "bok",
+    "9awad", "9awd", "l9awad", "9lawi", "zab", "zbi", "tabon", "tboun",
+    "khr", "khra", "waskh", "wskh", "mwsakh", "7mar", "bghal", "kelb",
+    "mklakh", "mkalkh", "jahil", "khanz", "7ayawan", "zamel", "zaml",
+    "m9wd", "m9awd", "t9awd", "sabb", "sab", "n3l", "la3nat", "yank",
+    "wldl9", "weld", "omok", "mmok", "khtak", "khtk", "babak", "bbak",
     "كلب", "حمار", "قحبة", "قحب", "خرا", "وسخ", "متخلف", "غبي", "سير تقود",
     "زامل", "تقود", "بغل", "مكالخ", "جاهل", "خانز", "حيوان",
 }
@@ -417,9 +426,7 @@ async def anti_insult(bot, message):
     # Deterministic: insult word aimed at GOGO in his channel = bot target,
     # no AI vote (adam 2026-12-16: "w dak zaml gogo" got no warn).
     forced = None
-    if in_ask and _looks_like_insult(message.content or "") and (
-            "gogo" in (message.content or "").casefold()
-            or any(m.id == guild.me.id for m in message.mentions)):
+    if in_ask and _looks_like_insult(message.content or ""):
         forced = "bot"
     lock = _warn_locks.setdefault((guild.id, member.id), asyncio.Lock())
     async with lock:
