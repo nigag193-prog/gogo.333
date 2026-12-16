@@ -498,10 +498,8 @@ async def _anti_insult_locked(bot, message, guild, member, forced=None):
     target = forced or await _classify_insult(bot, message)
     if target in ("none", "member"):
         return False                    # normal member banter: allowed
-    try:
-        await message.delete()
-    except discord.HTTPException:
-        pass
+    # adam 2026-12-16: do NOT delete the insult message, even when it
+    # insults Owner or server - warn/roast only, message stays.
     # Messages sent before the last strip (same burst) must not count
     # toward the next cycle: 6 rapid insults would otherwise ban the
     # member before he ever saw the first punishment.
