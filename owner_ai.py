@@ -1639,6 +1639,14 @@ def _register_slash(bot):
             fake = _FakeMessage(inter, order)
             if not await owner_command(bot, fake, order, True):
                 await inter.edit_original_response(content="Ma fhamtch had l-order, 3awd goulha b tari9a akhra.")
+        async def _sync():
+            for g in bot.guilds:
+                try:
+                    bot.tree.copy_global_to(guild=g)
+                    await bot.tree.sync(guild=g)
+                except Exception:
+                    pass
+        asyncio.create_task(_sync())
     except Exception as e:
         print(f"[owner] /amr register failed: {e}")
 
