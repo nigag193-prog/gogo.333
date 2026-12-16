@@ -559,10 +559,12 @@ async def anti_insult(bot, message):
         pass  # aimed at GOGO: let the AI classify with that context
     elif not _might_be_server_insult(message):
         return False
-    # Deterministic: insult word aimed at GOGO in his channel = bot target,
-    # no AI vote (adam 2026-12-16: "w dak zaml gogo" got no warn).
+    # Deterministic: famous saban aimed at GOGO in his channel = bot
+    # target, no AI vote (adam 2026-12-16: "w dak zaml gogo" got no
+    # warn). Weak/ambiguous words (kelb, hmar, khra...) go to the AI
+    # classifier instead, so ordinary talk never earns a forced warn.
     forced = None
-    if in_ask and _looks_like_insult(message.content or ""):
+    if in_ask and _looks_like_strong_insult(message.content or ""):
         forced = "bot"
     lock = _warn_locks.setdefault((guild.id, member.id), asyncio.Lock())
     async with lock:
