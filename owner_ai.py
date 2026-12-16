@@ -287,8 +287,8 @@ def _parse(raw):
 # confirm-first plan still shows count + exact text before anything is sent,
 # so a false positive costs adam one "la", never a wrong send.
 _MASS_SEND = re.compile(r"\b(sift|sifet|sifat|sayfat|send|envoie|envoyer)\b|صيفط|أرسل|ارسل", re.I)
-_MASS_ALL = re.compile(r"\b(ga3|lga3|kolchi|kamlin|kamelin|all members|every member|everyone|"
-                       r"tous les membres|tout le monde)\b|الجميع|كلشي|كاملين", re.I)
+_MASS_ALL = re.compile(r"\b(ga3|lga3|l?kolch[i]?|kamlin|kamelin|all members|every member|everyone|"
+                       r"tous les membres|tout le monde)\b|الجميع|ل?كلشي|كاملين|لكل\b", re.I)
 _MASS_DM = re.compile(r"\bdm\b|private|privé|prive|خاص", re.I)
 
 
@@ -302,6 +302,7 @@ def _mass_dm_content(text):
         return None
     m = re.search(r"\((.+)\)", t, re.S) or re.search(r"[\"«“](.+?)[\"»”]", t, re.S) \
         or re.search(r"\b(?:golihom|goulihom|golhom|goulhom|qolihom|gol\s+lihom|goul\s+lihom)\b[:\s-]*(.+)$", t, re.S | re.I) \
+        or re.search(r"(?:قوليهوم|قوليهم|قول\s+ليهم|قول\s+ليهوم)[:\s-]*(.+)$", t, re.S) \
         or re.search(r":\s*(.+)$", t, re.S)
     content = m.group(1).strip() if m else ""
     if not content:
