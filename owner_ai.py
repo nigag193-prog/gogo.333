@@ -73,7 +73,7 @@ Actions (max 5), each one of:
  {{"type":"send_dm","user_id":"..","content":"text of the private message","screenshot":true|false}}
  {{"type":"mass_dm","content":"text to DM to EVERY member of the server"}}
  {{"type":"gogo_panel"}}   (re-post the Start Chat panel in the ask-gogo channel)
- {{"type":"voice_troll","name":"<member name as the owner wrote it>","times":5,"sounds":2}}
+ {{"type":"voice_troll","name":"<member name as the owner wrote it>","user_id":"<id copied from VOICE>","times":5,"sounds":2}}
  {{"type":"dm_screenshot","user_id":"<optional member id>","count":1}}
  {{"type":"show_dms","user_id":"<optional member id>","count":5}}      (the owner wants to SEE the private messages you sent)
  {{"type":"create_channel","name":"..","kind":"text|voice","category":"<exact category name or null>"}}
@@ -201,6 +201,36 @@ def find_role(guild, name):
     keys = {_role_key(r.name): r for r in guild.roles if _role_key(r.name)}
     close = difflib.get_close_matches(key, list(keys), n=1, cutoff=0.6)
     return None, keys[close[0]] if close else None
+
+
+def _match_voice_member(members, name, user_id=None):
+    """Find who the owner means in voice. His spelling differs from the
+    display name (m3Ssb), so exact substring is not enough: try the id
+    the AI copied from VOICE first, then substring, then closest name."""
+    import difflib
+    if user_id:
+        try:
+            uid = int(user_id)
+        except (TypeError, ValueError):
+            uid = None
+        hit = next((m for m in members if m.id == uid), None)
+        if hit is not None:
+            return hit
+    key = re.sub(r"[^a-z0-9]", "", str(name or "").casefold())
+    if not key:
+        return None
+    def norm(x):
+        return re.sub(r"[^a-z0-9]", "", str(x or "").casefold())
+    for m in members:
+        if key in norm(m.display_name) or key in norm(m.name):
+            return m
+    scored = []
+    for m in members:
+        best = max(difflib.SequenceMatcher(None, key, norm(m.display_name)).ratio(),
+                   difflib.SequenceMatcher(None, key, norm(m.name)).ratio())
+        scored.append((best, m))
+    scored.sort(key=lambda x: x[0], reverse=True)
+    return scored[0][1] if scored and scored[0][0] >= 0.6 else None
 
 
 # ---------------------------------------------------------------- AI call
@@ -982,10 +1012,8 @@ async def build_steps(bot, message, data, known):
             steps.append({"desc": f"re-post Start Chat panel in #{target.name}",
                           "confirm": False, "run": run})
         elif t == "voice_troll":
-            name = str(a.get("name") or "").strip().casefold()
             in_voice = [m for m in g.members if not m.bot and m.voice and m.voice.channel]
-            target = next((m for m in in_voice
-                           if name and (name in m.display_name.casefold() or name in m.name.casefold())), None)
+            target = _match_voice_member(in_voice, a.get("name"), a.get("user_id"))
             if target is None:
                 errors.append(f"Ma l9itch '{a.get('name')}' f voice daba."); continue
             try:
