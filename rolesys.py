@@ -43,12 +43,12 @@ INSULT_WORDS = {
     # famous Darija saban (adam 2026-12-16): any of these aimed at GOGO
     # in his channel = roast + warn, no AI vote.
     "waldl9", "weldl9", "waldl9a7ba", "weldl9a7ba", "l9a7ba", "9a7ba",
-    "nhwi", "yhwi", "thwi", "7way", "zamlbok", "zamelbok", "bok",
+    "nhwi", "yhwi", "thwi", "7way", "zamlbok", "zamelbok",
     "9awad", "9awd", "l9awad", "9lawi", "zab", "zbi", "tabon", "tboun",
     "khr", "khra", "waskh", "wskh", "mwsakh", "7mar", "bghal", "kelb",
     "mklakh", "mkalkh", "jahil", "khanz", "7ayawan", "zamel", "zaml",
     "m9wd", "m9awd", "t9awd", "sabb", "sab", "n3l", "la3nat", "yank",
-    "wldl9", "weld", "omok", "mmok", "khtak", "khtk", "babak", "bbak",
+    "wldl9", "omok", "mmok", "khtak", "khtk", "babak", "bbak",
     "كلب", "حمار", "قحبة", "قحب", "خرا", "وسخ", "متخلف", "غبي", "سير تقود",
     "زامل", "تقود", "بغل", "مكالخ", "جاهل", "خانز", "حيوان",
 }
