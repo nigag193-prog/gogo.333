@@ -453,7 +453,13 @@ async def roles_request_check(bot, message):
     except Exception:
         pending = None
     if not pending:
-        return False
+        # stripped before the apology record existed: recognise him anyway
+        try:
+            stripped, _ = _cycle_state(bot, guild, member.id)
+        except Exception:
+            stripped = 0
+        if not stripped:
+            return False
     await message.channel.send(
         f"🤖 {member.mention} ah, nta li kanti kat-sab, jma3 kark dik "
         "l-mara. Yallah tlab smaha w goul b sah kima maktouba: "

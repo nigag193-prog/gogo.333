@@ -72,15 +72,27 @@ async def on_ready(bot):
     now = datetime.now(timezone.utc)
 
     # Online announcement on every process start
+    guild = channel.guild
     online = discord.Embed(
-        title="🟢 GOGO is Online",
-        description="GOGO.333 has restarted successfully.",
+        title="🟢  GOGO.333 — SYSTEM ONLINE",
+        description=("━━━━━━━━━━━━━━━━━━━━━━\n"
+                     "✅ **All systems operational**\n"
+                     "GOGO.333 has restarted successfully and is ready.\n"
+                     "━━━━━━━━━━━━━━━━━━━━━━"),
         colour=0x2ECC71,
         timestamp=now,
     )
-    online.add_field(name="Status", value="Operational", inline=True)
-    online.add_field(name="Server", value=channel.guild.name, inline=True)
-    online.set_footer(text="GOGO.333 • System Status")
+    online.set_author(name="HERMANOS • GOGO.333",
+                      icon_url=guild.icon.url if guild.icon else None)
+    if bot.user and bot.user.display_avatar:
+        online.set_thumbnail(url=bot.user.display_avatar.url)
+    online.add_field(name="📡 Status", value="🟢 Operational", inline=True)
+    online.add_field(name="🏠 Server", value=guild.name, inline=True)
+    online.add_field(name="👥 Members", value=str(guild.member_count or len(guild.members)), inline=True)
+    online.add_field(name="🎭 Roles", value=str(len(guild.roles)), inline=True)
+    online.add_field(name="💬 Channels", value=str(len(guild.channels)), inline=True)
+    online.add_field(name="⚡ Ping", value=f"{round(bot.latency * 1000)} ms", inline=True)
+    online.set_footer(text="GOGO.333 • System Status • HERMANOS")
 
     try:
         await channel.send(embed=online)
