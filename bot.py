@@ -734,6 +734,8 @@ class ServerBot(discord.Client):
         if before.channel == after.channel:
             return
         guild = member.guild
+        if before.channel is None and after.channel is None:
+            return
         if before.channel is None:
             await self.event_log(guild, "voice", "🔊 Joined voice",
                                  f"{member.mention} joined voice.", 0x2ECC71,
