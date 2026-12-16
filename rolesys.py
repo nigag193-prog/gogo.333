@@ -450,6 +450,27 @@ async def apology_check(bot, message):
         if not stripped:
             return False
         pending = []
+    try:
+        cfg2 = bot.config.setdefault(str(guild.id), {}).setdefault("ownertools", {})
+        insults = cfg2.get("insults", {}).get(str(member.id), [])
+        need = max(1, len(insults))
+        prog = cfg2.setdefault("apology_progress", {})
+        done = int(prog.get(str(member.id), 0)) + 1
+        if done < need:
+            prog[str(member.id)] = done
+            # put pending back until all apologies said
+            cfg2.setdefault("apology", {})[str(member.id)] = pending
+            bot.persist()
+            await message.channel.send(
+                f"🤖 {member.mention} mazal {need - done} a zamel. Sabti "
+                f"{need} marrat, goul smahli ababa gogo 3la kol wahda.")
+            return True
+        prog.pop(str(member.id), None)
+        cfg2.get("insults", {}).pop(str(member.id), None)
+        cfg2.setdefault("last_apology", {})[str(member.id)] = time.time()
+        bot.persist()
+    except Exception:
+        pass
     roles = [guild.get_role(int(r)) for r in pending if str(r).isdigit()]
     roles = [r for r in roles if r is not None and not r.managed and r < guild.me.top_role]
     try:
@@ -546,6 +567,21 @@ async def _anti_insult_locked(bot, message, guild, member, forced=None):
     if created is not None and created.timestamp() <= reset_at:
         return True
     bot.db.add_warn(guild.id, member.id, f"insulting the {target}")
+    try:
+        cfg = bot.config.setdefault(str(guild.id), {}).setdefault("ownertools", {})
+        rec = cfg.setdefault("insults", {}).setdefault(str(member.id), [])
+        rec.append((message.content or "")[:80])
+        del rec[:-3]
+        # 8: fake apology - insult within 1h after apologising = double
+        fake = cfg.get("last_apology", {}).get(str(member.id), 0)
+        if fake and time.time() - fake < 3600:
+            bot.db.add_warn(guild.id, member.id, "fake apology double warn")
+            await message.channel.send(
+                f"🤖 {member.mention} kdabti 3liya a zamel, smaha dyalek "
+                "ma b9atch kat-swa. Warn double!")
+        bot.persist()
+    except Exception:
+        pass
     count = _warn_count(bot, guild, member.id)
     member_role = _member_role(guild)
     if count >= 3:
