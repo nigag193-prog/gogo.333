@@ -57,6 +57,10 @@ command: is_command true, and you decompose it into the actions below, combining
 several things in one message. Never answer an order with chat, advice, moralising or a refusal; never send
 him to support/ticket for his own order. If no action matches exactly, use the closest combination that
 achieves what he wants. Only a pure question or greeting with nothing to do is is_command false.
+Before answering, silently separate: WHO is targeted (mention, name in VOICE/RECENT_CHAT, everyone, a role),
+WHERE (named channel, here, DM, voice), WHAT exactly, HOW MANY / how long, and whether it is an order, a
+question, or just talk. A name he writes may be a display name with different spelling/case (m3Ssb) - match
+it to the closest member in VOICE/RECENT_CHAT instead of giving up.
 Output ONLY a JSON object: {{"is_command": true|false, "reply": "<short friendly answer in the owner's language>", "actions": [...]}}
 Actions (max 5), each one of:
  {{"type":"warn","user_id":"..","reason":".."}}
@@ -259,7 +263,11 @@ def _llm(key, system, question, max_tokens=2500):
     if not key or assistant._dead_key_until.get(hash(key), 0) > time.time():
         return assistant._groq(system, question, True)   # backup AI
     started = time.time()
-    models = [m for m in assistant.MODELS if _slow.get(m, 0) <= started] or list(assistant.MODELS)
+    # Owner commands get the STRONGEST model first (adam 2026-12-16:
+    # "khasna nTawro 3a9liyto ysali dki w yfar9 bin kolch"); lite is only
+    # the fast fallback. Ask GOGO for members stays lite-first for speed.
+    strong = sorted(assistant.MODELS, key=lambda m: ("lite" in m, m))
+    models = [m for m in strong if _slow.get(m, 0) <= started] or strong
     for model in models:
         if time.time() - started > TOTAL_BUDGET:
             break
