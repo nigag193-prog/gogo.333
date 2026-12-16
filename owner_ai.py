@@ -69,6 +69,7 @@ Actions (max 5), each one of:
  {{"type":"ban","user_id":"..","reason":".."}}
  {{"type":"add_roles","user_id":"..","roles":["exact role name"]}}   (permanent only: for a limited time use temp_role)
  {{"type":"remove_roles","user_id":"..","roles":["exact role name"]}}   (or "all": true instead of "roles")
+ {{"type":"keep_only_roles","user_id":"..","roles":["Member","Legend"]}}   (remove ALL his roles except these, add these if missing)
  {{"type":"send_message","channel":"<text OR voice channel id>","content":"text to post","pin":true|false}}
  {{"type":"send_dm","user_id":"..","content":"text of the private message","screenshot":true|false}}
  {{"type":"mass_dm","content":"text to DM to EVERY member of the server"}}
@@ -104,6 +105,7 @@ Rules:
   REPLIED_TO / RECENT_CHAT. If you are not sure who, set is_command true, actions [] and ask in "reply".
 - If the owner replied to a message, "him/her/hada/hadak" means the REPLIED_TO author.
 - Use only channels, roles and categories that are listed below.
+- keep_only_roles: "hayid hada ga3 rolat khali lih gha member w legend" = keep_only_roles with exactly those kept roles. Never turn it into add_roles.
 - voice_troll: "move li smito X rah f voice 5 d marat w raj3o w dkhal 3ando l voice w tla9 chi 2 sondbord w khraj" = voice_troll with that name, times and sounds. This IS a command, never chat about it.
 - gogo_panel: "raj3 start chat" / the Start Chat button was deleted: re-post the panel.
 - purge: "msah ga3 messagat li kaynin hna #channel" = purge with all true and that channel id (the channel he names, NOT the channel he is writing in). "msah X messagat" = count X. Never cap "ga3/kolchi" at 50.
@@ -676,6 +678,8 @@ async def build_steps(bot, message, data, known):
         return m, None
 
     def role_list(names, check_perms=True):
+        if isinstance(names, str):
+            names = [names]
         found, bad = [], []
         for n in names or []:
             r, suggestion = find_role(g, n)
@@ -788,6 +792,30 @@ async def build_steps(bot, message, data, known):
                 return f"🎭 {m.display_name}: {'+' if t == 'add_roles' else '-'} " + ", ".join(r.name for r in roles)
             steps.append({"desc": f"{t.replace('_', ' ')} {m.display_name}: " + ", ".join(r.name for r in roles),
                           "confirm": risky, "run": run})
+        elif t == "keep_only_roles":
+            m, err = member_of(a)
+            if err: errors.append(err); continue
+            keep, bad = role_list(a.get("roles"))
+            if bad:
+                errors.append("I can not use these roles (missing, bot-managed, or above my role): " + ", ".join(bad))
+            if not keep:
+                continue
+            remove = [r for r in m.roles if not r.is_default() and not r.managed
+                      and r < me.top_role and r not in keep]
+            async def run(m=m, keep=keep, remove=remove):
+                if remove:
+                    await m.remove_roles(*remove, reason="owner via GOGO: keep only")
+                missing = [r for r in keep if r not in m.roles]
+                if missing:
+                    await m.add_roles(*missing, reason="owner via GOGO: keep only")
+                if remove:
+                    add_undo(f"give {', '.join(r.name for r in remove)} back to {m.display_name}",
+                             lambda: m.add_roles(*remove, reason="undo"))
+                return (f"🎭 {m.display_name}: hayadt {len(remove)} role, "
+                        f"b9aw lih ghir " + ", ".join(r.name for r in keep) + ".")
+            steps.append({"desc": f"hayad ga3 rolat {m.display_name} ({len(remove)}), "
+                                  f"khali lih ghir " + ", ".join(r.name for r in keep),
+                          "confirm": True, "run": run})
         elif t == "send_message":
             # voice/stage channels have a text chat too: the owner often
             # says "sir l HERMANOS 2 w goul lihom..." meaning that chat
