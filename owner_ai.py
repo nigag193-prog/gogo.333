@@ -386,6 +386,62 @@ def _mass_dm_content(text):
     return content[:1800] or None
 
 
+# adam 2026-12-16: "wali haydhom lih" right after GOGO gave Mod+Admin was
+# not understood. A prompt line alone is the same shape that failed on
+# mass DM, so remember the last role change GOGO actually made (persisted,
+# survives restart) and detect the short follow-up in code, before any AI
+# call. The confirm-first plan still shows member + roles before acting,
+# so a wrong grab costs adam one "la". No record -> fall through to the AI.
+_FOLLOW_REMOVE = re.compile(
+    r"(?:wali|daba|safi|sf)?\s*(?:hayd|hayad|hiyed|7ayd|7ayad)(?:hom|houm|ha|h)?"
+    r"(?:\s+(?:lih|liha|lou|leh))?|(?:ولي|دابا)?\s*حيد(?:هوم|هم|ها)?(?:\s+ليه)?")
+_FOLLOW_RESTORE = re.compile(
+    r"(?:wali|daba|safi|sf)?\s*(?:raj3|rajja3|rj3|rja3)(?:hom|houm|ha|h)?"
+    r"(?:\s+(?:lih|liha|lou|leh))?|(?:ولي|دابا)?\s*رجع(?:هوم|هم|ها)?(?:\s+ليه)?")
+
+
+def _record_last_roles(bot, guild, member, added, removed):
+    try:
+        cfg = bot.config.setdefault(str(guild.id), {}).setdefault("ownertools", {})
+        cfg["last_role_action"] = {
+            "user_id": member.id, "ts": time.time(),
+            "added": [r.id for r in added], "removed": [r.id for r in removed]}
+        bot.persist()
+    except Exception:
+        pass
+
+
+def _followup_role_data(bot, message, text):
+    """-> (data, known) reversing/repeating the last role change, or None."""
+    raw = re.sub(r"<@!?\d+>", "", str(text or ""))
+    low = re.sub(r"\s+", " ", re.sub(r"[,;.!،؟?]+", " ",
+                                     NAME_RE.sub("", raw, count=1).strip().lower())).strip()
+    remove = bool(_FOLLOW_REMOVE.fullmatch(low))
+    restore = bool(_FOLLOW_RESTORE.fullmatch(low))
+    if not (remove or restore):
+        return None
+    g = message.guild
+    last = (((bot.config.get(str(g.id)) or {}).get("ownertools") or {})
+            .get("last_role_action") or {})
+    uid = last.get("user_id")
+    if not uid or time.time() - float(last.get("ts") or 0) > 7 * 86400:
+        return None
+    # "haydhom" undoes what was ADDED (or repeats a removal);
+    # "raj3hom" undoes what was REMOVED (or repeats an addition).
+    role_ids = last.get("added") if remove else last.get("removed")
+    if not role_ids:                       # nothing that way: other direction
+        role_ids = last.get("removed") if remove else last.get("added")
+    roles = [g.get_role(int(r)) for r in role_ids or [] if str(r).isdigit()]
+    roles = [r for r in roles if r is not None]
+    if not roles:
+        return None
+    kind = "remove_roles" if remove else "add_roles"
+    data = {"is_command": True, "reply": "",
+            "actions": [{"type": kind, "user_id": str(uid),
+                         "roles": [r.name for r in roles]}]}
+    return data, {int(uid)}
+
+
 # ---------------------------------------------------------------- is the message for the bot?
 def addressed(bot, message, cfg):
     text = message.content or ""
@@ -794,6 +850,7 @@ async def build_steps(bot, message, data, known):
                 if t == "add_roles":
                     new = [r for r in roles if r not in m.roles]
                     await m.add_roles(*roles, reason="owner via GOGO")
+                    _record_last_roles(bot, g, m, new or roles, [])
                     if new:
                         add_undo(f"take {', '.join(r.name for r in new)} back from {m.display_name}",
                                  lambda: m.remove_roles(*new, reason="undo"))
@@ -801,6 +858,7 @@ async def build_steps(bot, message, data, known):
                     _save_role_record(bot, g, m)
                     had = [r for r in roles if r in m.roles]
                     await m.remove_roles(*roles, reason="owner via GOGO")
+                    _record_last_roles(bot, g, m, [], had or roles)
                     if had:
                         add_undo(f"give {', '.join(r.name for r in had)} back to {m.display_name}",
                                  lambda: m.add_roles(*had, reason="undo"))
@@ -826,6 +884,7 @@ async def build_steps(bot, message, data, known):
                 missing = [r for r in keep if r not in m.roles]
                 if missing:
                     await m.add_roles(*missing, reason="owner via GOGO: keep only")
+                _record_last_roles(bot, g, m, missing, remove)
                 if remove:
                     add_undo(f"give {', '.join(r.name for r in remove)} back to {m.display_name}",
                              lambda: m.add_roles(*remove, reason="undo"))
@@ -847,6 +906,7 @@ async def build_steps(bot, message, data, known):
                 missing = [r for r in roles if r not in m.roles]
                 if missing:
                     await m.add_roles(*missing, reason="owner via GOGO: restore roles")
+                _record_last_roles(bot, g, m, missing or roles, [])
                 return (f"🎭 Raj3t l {m.display_name} rolat li kano 3ando: "
                         + ", ".join(r.name for r in roles) + ".")
             steps.append({"desc": f"raj3 l {m.display_name} rolat li kano 3ando: "
@@ -1564,8 +1624,11 @@ async def owner_command(bot, message, text, in_gogo):
     if time.time() - _last_cmd.get(g.id, 0) < 1:
         return False
     _last_cmd[g.id] = time.time()
-    mass = _mass_dm_content(text)          # code-detected: no AI can refuse it
-    if mass:
+    follow = _followup_role_data(bot, message, text)   # "wali haydhom lih"
+    mass = None if follow else _mass_dm_content(text)  # code-detected: no AI can refuse it
+    if follow:
+        data, known = follow
+    elif mass:
         data, known = {"is_command": True, "reply": "",
                        "actions": [{"type": "mass_dm", "content": mass}]}, set()
     else:
