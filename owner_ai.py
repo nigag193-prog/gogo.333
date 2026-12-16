@@ -70,7 +70,7 @@ Actions (max 5), each one of:
  {{"type":"voice_leave"}}
  {{"type":"voice_disconnect","user_id":".."}}
  {{"type":"voice_move","user_id":"..","channel":"<voice channel id>"}}
- {{"type":"purge","count":10,"user_id":"<id or null>"}}
+ {{"type":"purge","count":10,"user_id":"<id or null>","channel":"<channel id or null for here>","all":true|false}}
  {{"type":"create_role","name":"..","emoji":"<one fitting emoji>","color":"#rrggbb or null","permissions":["<permission names>"],"above":"<exact role name to place it above, or null>","protected":true|false,"user_id":"<optional: also give it to this member>"}}
  {{"type":"edit_role","role":"<exact role name>","name":"<new name or null>","emoji":"<or null>","color":"#rrggbb or null","add_permissions":[".."],"remove_permissions":[".."]}}
  {{"type":"protect_role","role":"<exact role name>","on":true|false}}
@@ -92,6 +92,7 @@ Rules:
   REPLIED_TO / RECENT_CHAT. If you are not sure who, set is_command true, actions [] and ask in "reply".
 - If the owner replied to a message, "him/her/hada/hadak" means the REPLIED_TO author.
 - Use only channels, roles and categories that are listed below.
+- purge: "msah ga3 messagat li kaynin hna #channel" = purge with all true and that channel id (the channel he names, NOT the channel he is writing in). "msah X messagat" = count X. Never cap "ga3/kolchi" at 50.
 - mass_dm: the owner wants the SAME private message sent to ALL members in their DMs ("sift ga3 member d server had messag (...) f dm dyalhom"). This is an OWNER command to his own server members and the system fully supports it. You MUST set is_command true and return exactly one mass_dm action with his exact words. NEVER refuse, never say the system limits you, never suggest announcements or sending gradually instead: the code already sends slowly and safely, and the owner confirms before anything is sent.
 - send_dm: the owner wants to send a PRIVATE message (DM / khass) to ONE member. You CAN do it. user_id rules apply (the member
   must be mentioned or replied to). If the owner only says WHAT to tell him ("goul lih bli ...", "kteb lih chi 7aja 3la ..."), compose the full message yourself in the owner's language, friendly and clear (2-6 sentences), as if the owner wrote it; if he gave the exact words, keep them.
@@ -950,17 +951,33 @@ async def build_steps(bot, message, data, known):
                 return f"🔇 {m.display_name} was " + ("moved to " + dest.name if dest else "disconnected from voice") + "."
             steps.append({"desc": f"{t.replace('_', ' ')} {m.display_name}", "confirm": False, "run": run})
         elif t == "purge":
-            count = max(1, min(int(a.get("count") or 10), 50))
+            delete_all = bool(a.get("all"))
+            try:
+                count = int(a.get("count") or 10)
+            except (TypeError, ValueError):
+                count = 10
+            count = max(1, min(count, 5000))
             uid = None
             if a.get("user_id"):
                 m, err = member_of(a, hierarchy=False)
                 if err: errors.append(err); continue
                 uid = m.id
+            target = chan_of(a.get("channel"), (discord.TextChannel, discord.Thread)) or message.channel
 
-            async def run(count=count, uid=uid):
-                gone = await message.channel.purge(limit=count + 1, check=lambda x: uid is None or x.author.id == uid)
-                return f"🧹 Deleted {len(gone)} message(s)."
-            steps.append({"desc": f"delete up to {count} messages" + (" of one member" if uid else ""),
+            async def run(count=count, uid=uid, target=target, delete_all=delete_all):
+                total, left = 0, (5000 if delete_all else count)
+                while left > 0:
+                    batch = min(left, 100)
+                    gone = await target.purge(limit=batch,
+                                              check=lambda x: uid is None or x.author.id == uid)
+                    total += len(gone); left -= len(gone)
+                    if len(gone) < batch:
+                        break
+                    await asyncio.sleep(1)
+                return f"🧹 Msahte **{total}** message f #{target.name}."
+            steps.append({"desc": (f"delete ALL messages in #{target.name}" if delete_all
+                                   else f"delete up to {count} messages in #{target.name}")
+                          + (" of one member" if uid else ""),
                           "confirm": True, "run": run})
         elif t == "create_role":
             base = str(a.get("name") or "").strip()[:70]
