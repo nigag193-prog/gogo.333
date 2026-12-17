@@ -475,6 +475,15 @@ def looks_admin(message, bot):
     if not ADMIN_VERBS.search(t):
         return False
     others = [m for m in message.mentions if m.id != bot.user.id]
+    # A member asking for a role for HIMSELF ("zidni rol", "3tini rol",
+    # "zid liya rol") is the assistant's job (adam 2026-12-17: "member ygol
+    # bghit rol w yfham"), not an admin order. The assistant only ever grants
+    # giveable roles to the asker himself, so letting this through is safe.
+    # Asking for someone else (mention/reply) still counts as admin.
+    low = t.lower()
+    if not others and re.search(r"\b(rol|role)\b|رول", low) and re.search(
+            r"(bghit|zidni|zid\s+liya|3tini|3ti\s+liya|a3tini|عطيني|زيدني)", low):
+        return False
     replied = getattr(getattr(message, "reference", None), "resolved", None) is not None
     return bool(others or replied or ADMIN_CONTEXT.search(t))
 
@@ -1727,7 +1736,13 @@ _YES = ("ah", "ahh", "ah hadchi", "ah hadchi li 9sadt", "ah hadchi li bghit", "h
         "yes", "oui", "ok", "wakha", "wakha dirhom", "dirhom", "dirha", "dir", "kammel", "safi dirhom", "safi dirha",
         "yallah", "yallah dirhom", "mzyan dirhom", "nadi dirhom",
         "اه", "ايه", "إيه", "نعم", "✅", "✅ ah")
-_NO = ("la", "la la", "la 7bes", "la ma dirch", "ma dirch", "no", "non", "7bes", "hbes", "safi la", "لا", "❌")
+_NO = ("la", "la la", "la 7bes", "la ma dirch", "ma dirch", "no", "non", "7bes", "hbes", "safi la", "لا", "❌",
+       # adam 2026-12-17 approved "ma tdirch dakchi" = cancel the plan and
+       # "safi nsaha" = forget the last order. Prompt-only was not enough:
+       # the pending plan stayed alive, so a later "ah" could still run a
+       # plan he had cancelled. These cancel it in code, before the AI.
+       "ma tdirch", "ma tdirch dakchi", "ma dirch dakchi", "safi ma tdirch",
+       "safi nsaha", "nsa dakchi", "nsaha")
 
 
 _slash_done = False
@@ -1866,6 +1881,12 @@ async def handle(bot, message):
     if is_owner(g, message.author):
         low = text.casefold()
         if "safi nsaha" in low or "nsa dakchi" in low:
+            # "forget the last order" must also kill any plan still waiting
+            # for his "ah" (even in another channel), or that plan could
+            # still run later after he told GOGO to forget it.
+            for key in [k for k in _PENDING
+                        if k[0] == g.id and k[2] == message.author.id]:
+                _PENDING.pop(key, None)
             try:
                 cfg = bot.config.setdefault(str(g.id), {}).setdefault("ownertools", {})
                 if cfg.get("lessons"):
