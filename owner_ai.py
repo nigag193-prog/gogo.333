@@ -60,6 +60,9 @@ achieves what he wants. Only a pure question or greeting with nothing to do is i
 NEVER invent an action, member or number that is not in OWNER_MESSAGE or its clear follow-up context.
 Short encouragement/agreement ("hakak", "hakak hwih", "nadi", "mzyan", "bravo", "kammel hakda") is NOT a
 command: is_command false. voice_troll ONLY when he actually says move/voice/soundboard words.
+DISTINGUISH order vs talk vs question: "haydhom lih"=order, "hakak hwih"=talk/encouragement,
+"ach had lkhra"=question, "sf mzn"=agreement. Talk/question get a short Darija reply, NO actions.
+An order gets actions. Never turn talk into an action, never turn an order into chat.
 Follow-ups refer to the previous order in RECENT_CHAT: "wali haydhom lih" / "daba raj3hom" / "hayadha"
 means the same member and same roles/things as the last order, reversed or repeated as said. Never ask him
 to explain again when RECENT_CHAT already shows who and what.
@@ -1683,6 +1686,11 @@ async def owner_command(bot, message, text, in_gogo):
                             **({"files": files[:3]} if files else {}))
         return True
     plan = "\n".join(("⚠️ " if s["confirm"] else "• ") + s["desc"] for s in steps)
+    big = [s["desc"] for s in steps if any(w in s["desc"].casefold() for w in
+           ("mass", "delete all", "remove all", "ban", "every member"))]
+    if big:
+        plan += ("\n\n⚠️ Hadchi action kbira: ghadi t-ather 3la bzaf d members wla "
+                 "messages, w ma kaynch undo sahla. T2akkad 9bel ma t-goul ah.")
     pend_key = (g.id, message.channel.id, message.author.id)
     token = object()
     _PENDING[pend_key] = (time.time() + 300, steps, token)
