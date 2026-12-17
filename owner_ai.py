@@ -79,6 +79,25 @@ DARIJA KAMLA (understand every word, any spelling):
 - numbers in words: wahd, jouj, tlata, rab3a, khamsa; 3=aayn, 7=ha, 9=qaf, 5=kha, 2=hamza
 Understand meaning from context, not only these words: who speaks, who is mentioned,
 what happened before, joke vs serious, order vs talk vs question.
+DARIJA KAMLA 2 (everyday Moroccan, understand all spellings):
+- greetings: salam, labas, kidayer, bikhir, hamdullah, sba7 lkhir, msa lkhir, bslama, allah y3awnek
+- family: baba, mama, khoya, khti, wlad, bnat, sahbi, sahbti, jiran, 3a2ila
+- body/feel: ras, 3in, fom, yad, rjel, galb, mrid, 3yan, ji3an, 3atchan, na3s, farhan, hazin, m3assab
+- home/food: dar, bit, bab, chabak, tabla, kursi, makla, khobz, atay, 9ahwa, ma, hlib, sokkar
+- money/work: flous, taman, ghali, rkhis, khdma, sou9, hanout, chra, ba3, khallas
+- place: hna, tma, lfo9, ltaht, 9rib, b3id, ldakhel, lbarra, zen9a, mdina, bhar, jbel
+- verbs2: mcha, ja, rja3, b9a, wsal, khraj, dkhal, tla3, nzal, wa9af, glas, na3s, fa9, kal, chrab,
+  hdar, sma3, chaft, ktab, 9ra, l3ab, rbah, khsar, 3awn, salat, bda, kamal, nsit, tfakart
+- adjectives: kbir, sghir, jdid, 9dim, zwin, khayb, s3ib, sahal, twil, 9sir, bzaf, chwiya, kamal, khawi
+- questions: ach, chno, kifach, 3lach, fin, imta, chhal, chkon, wach, 3la man
+- connectors: w, wala, hit, bach, ila, mni, hatta, ghir, daba, men ba3d, 9bel, kima, bhal
+- gaming/server: server, channel, voice, rol, member, admin, mod, owner, warn, ban, kick, mute,
+  level, xp, coins, game, l3ab, match, team, sahbi f voice, dkhal l voice, khraj men voice
+- insults (understand, react by rules): zamel, 9awad, wald l9, nhwi mok, sir t7wa, krk, zabi,
+  tramtk, kelb, hmar, mkalkh, lmlawi, l9lawi, taboun, waskh, jahil
+- praise: nadi, mzyan, zwin, bravo, ahsan, top, khayb la, 3ajib, da7k, mot3a
+Any Darija word not listed: guess from context and similar spelling, never say you do not understand
+Darija. Reply in Darija Latin, short, like a Moroccan friend.
 "howa"/"dak" = last member discussed. "zid chwiya" = continue same thing a bit more.
 Typo in a name: closest member, confirm in plan. "goulha lih b tari9a zwina" changes tone only.
 "chouf" alone = look and report. "goulha lih daba" = send now. "ma tnsach" = remember it as a lesson. "safi nsaha" = forget the last lesson/order, do not act on it.
