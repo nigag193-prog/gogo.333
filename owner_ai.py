@@ -1583,7 +1583,12 @@ async def run_steps(steps, files=None, gid=None):
         sink = []
         token = _SINK.set(sink)
         try:
-            r = await s["run"]()
+            try:
+                r = await s["run"]()
+            except Exception:
+                # y-salla7 rassou: retry once before giving up
+                await asyncio.sleep(2)
+                r = await s["run"]()
             if isinstance(r, tuple):                      # (text, [discord.File...])
                 r, fs = r
                 if files is not None:

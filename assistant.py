@@ -462,7 +462,12 @@ async def on_message(bot, message):
                         system += "\nRECENT_CHAT (oldest first):\n" + "\n".join(reversed(recent))
                     roles = ", ".join(r.name for r in getattr(message.author, "roles", [])
                                       if not r.is_default())
-                    system += f"\nSPEAKER: {message.author.display_name} roles: {roles or 'none'}"
+                    joined = getattr(message.author, "joined_at", None)
+                    system += (f"\nSPEAKER: {message.author.display_name} roles: {roles or 'none'}"
+                               f" joined: {joined.date() if joined else '?'}"
+                               "\nKNOW THE MEMBERS: use RECENT_CHAT, roles and joined date to "
+                               "recognise who he means even without a name; never say you "
+                               "do not know a member who is in the server.")
                 except Exception:
                     pass
                 raw = await asyncio.to_thread(_gemini, bot.ai_key, system, question, True)
