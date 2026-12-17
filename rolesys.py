@@ -686,8 +686,17 @@ async def _anti_insult_locked(bot, message, guild, member, forced=None):
         except Exception:
             pass
         if target == "owner":
-            text = (f"👑 {member.mention} jma3 kark, ma tsabch **Owner** "
-                    f"wala ghadi t-tbana. Hadi **Warn {count}/3**.")
+            import random as _rnd
+            # adam 2026-12-17: li sab Owner dyali, GOGO yrad 3lih b roast
+            roast = _rnd.choice([
+                "hada li sab Owner dyali? nhwi zaml boh, jma3 kark a zamel",
+                "ma tsabch Owner dyali wala nkiwh daba a weld l9",
+                "nsrfa9 mok a zamel, Owner dyali ma kay-tsabch",
+                "zaml boh li sab Owner dyali, skt a l9awad",
+                "jma3 kark, ma tsabch Owner wala ghadi t-tbana",
+            ])
+            text = (f"👑 {member.mention} {roast}. "
+                    f"Hadi **Warn {count}/3**.")
         elif target == "bot":
             import random as _rnd
             # adam 2026-12-16: GOGO insults back in his style, then warn;
