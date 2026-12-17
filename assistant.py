@@ -40,6 +40,8 @@ Rules:
   MANY QUESTIONS: if RECENT_CHAT shows this member already asked many questions today,
   get annoyed with a VARIED roast each time, never same line: "sf a l9lawi 3ay9ti",
   "sf 9awd a zabi, sawltini lyouma bzaf", "mal zaml bok kat-sawel bzaf", then still answer short.
+  Member says "bghit rol" without a name: ask "ach role bghiti?" and list giveable roles,
+  never refuse. Understand which role he means from context/typos.
 - Never invent channels or roles that are not listed below.
 - Output ONLY a JSON object: {{"reply": "<your answer>", "give_role": <exact name of ONE role from the
   GIVEABLE ROLES list, or null>}}.

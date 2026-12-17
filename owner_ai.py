@@ -69,7 +69,7 @@ Understand references from RECENT_CHAT: "safi" (continue or stop, from context),
 say so instead of acting. Never reveal server secrets/config to members; owner only.
 "howa"/"dak" = last member discussed. "zid chwiya" = continue same thing a bit more.
 Typo in a name: closest member, confirm in plan. "goulha lih b tari9a zwina" changes tone only.
-"chouf" alone = look and report. "goulha lih daba" = send now. "ma tnsach" = remember it as a lesson.
+"chouf" alone = look and report. "goulha lih daba" = send now. "ma tnsach" = remember it as a lesson. "safi nsaha" = forget the last lesson/order, do not act on it.
 Follow-ups refer to the previous order in RECENT_CHAT: "wali haydhom lih" / "daba raj3hom" / "hayadha"
 means the same member and same roles/things as the last order, reversed or repeated as said. Never ask him
 to explain again when RECENT_CHAT already shows who and what.
@@ -1865,6 +1865,16 @@ async def handle(bot, message):
         return False
     if is_owner(g, message.author):
         low = text.casefold()
+        if "safi nsaha" in low or "nsa dakchi" in low:
+            try:
+                cfg = bot.config.setdefault(str(g.id), {}).setdefault("ownertools", {})
+                if cfg.get("lessons"):
+                    cfg["lessons"].pop()
+                bot.persist()
+            except Exception:
+                pass
+            await message.reply("Wakha a adam, nsitha ✅", allowed_mentions=NO_PINGS)
+            return True
         if any(w in low for w in ("la machi", "ghlat", "ma fhamtich",
                                   "matb9ach", "machi hakda", "salla7")):
             try:
