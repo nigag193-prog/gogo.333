@@ -368,6 +368,15 @@ def _with_catch(text):
 LEGEND_OK = {"mention_everyone", "move_members"}
 
 
+def _is_system_role(role):
+    """Roles GOGO manages itself (XP ladder / HR XP, warns, Voice Ghost):
+    earned or imposed, never handed out because a member asked. The XP
+    grant guard in bot.py trusts the bot itself, so without this a member
+    could simply ask the assistant for ⭐ HR XP / ⭐ Level 10 and keep it."""
+    return (role.name == "⭐ HR XP" or role.name.startswith("⭐ Level ")
+            or role.name.startswith("⚠️ Warn") or role.name == "👻 Ghost")
+
+
 def _giveable_roles(guild, cfg):
     """Roles the AI may give: at or below max_role, not managed, no moderation permissions,
     not excluded, and below the bot's own role. Re-checked on every request."""
@@ -382,7 +391,7 @@ def _giveable_roles(guild, cfg):
     skip = set(cfg.get("exclude_ids") or [])
     out = []
     for r in guild.roles:
-        if r.is_default() or r.managed or r.id in skip:
+        if r.is_default() or r.managed or r.id in skip or _is_system_role(r):
             continue
         if r.position > top.position or r >= guild.me.top_role:
             continue

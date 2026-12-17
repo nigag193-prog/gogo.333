@@ -47,7 +47,18 @@ RISKY = ("manage_guild", "manage_roles", "manage_channels", "manage_messages", "
 
 
 # ---------------------------------------------------------------- classification
+def is_system_role(role):
+    """Roles GOGO manages itself (XP ladder / HR XP, warns, Voice Ghost):
+    earned or imposed, never self-claimable, even if an admin ticked them
+    in /get config by mistake. The XP grant guard trusts the bot itself,
+    so a claim here would stick."""
+    return (role.name == "⭐ HR XP" or role.name.startswith("⭐ Level ")
+            or role.name.startswith("⚠️ Warn") or role.name == "👻 Ghost")
+
+
 def risk(role):
+    if is_system_role(role):
+        return "blocked"
     p = role.permissions
     if any(getattr(p, x, False) for x in HARD_BLOCK):
         return "blocked"
