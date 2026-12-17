@@ -712,6 +712,14 @@ async def build_payload(bot, message, text):
             lines.append("MEMORIES (id|text): " + (" || ".join(f"{i}|{t[:120]}" for i, t in mems) or "none"))
         except Exception:
             pass
+    try:
+        cfg = (bot.config.get(str(g.id)) or {}).get("ownertools") or {}
+        lessons = cfg.get("lessons") or []
+        if lessons:
+            lines.append("LESSONS_FROM_OWNER (corrections adam taught you; never repeat these mistakes):\n"
+                         + "\n".join(f"- {x}" for x in lessons[-20:]))
+    except Exception:
+        pass
     lines.append(f"OWNER_MESSAGE: {text}")
     return "\n".join(lines)[:12000], known
 
@@ -1836,6 +1844,16 @@ async def handle(bot, message):
     if not is_for_bot or not text:
         return False
     if is_owner(g, message.author):
+        low = text.casefold()
+        if any(w in low for w in ("la machi", "ghlat", "ma fhamtich",
+                                  "matb9ach", "machi hakda", "salla7")):
+            try:
+                cfg = bot.config.setdefault(str(g.id), {}).setdefault("ownertools", {})
+                lessons = cfg.setdefault("lessons", [])
+                lessons.append(text[:200]); del lessons[:-30]
+                bot.persist()
+            except Exception:
+                pass
         return await owner_command(bot, message, text, in_gogo)
     if looks_admin(message, bot):                      # a normal member asks for admin things
         k = (g.id, message.author.id)

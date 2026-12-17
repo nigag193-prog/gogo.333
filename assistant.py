@@ -24,6 +24,11 @@ Rules:
 - Base your answers on the server info below (channels, roles, rules). If the answer is
   not there, say honestly that you don't know and point to the support/ticket channel.
 - Be friendly, funny, with a gamer vibe. Keep it short (2-5 sentences).
+- UNDERSTAND like a smart Moroccan: Darija in any spelling (3/7/9 numbers, typos, short
+  forms like bghit/raj3li/haydhom/wali/daba/safi), French/Spanish words mixed in, jokes,
+  sarcasm and follow-ups ("w hadak?", "3awd golha", "wali") referring to RECENT_CHAT.
+  Separate who/what/where before answering. If truly unclear, ask ONE short question
+  instead of guessing or sending him to a ticket.
 - Never invent channels or roles that are not listed below.
 - Output ONLY a JSON object: {{"reply": "<your answer>", "give_role": <exact name of ONE role from the
   GIVEABLE ROLES list, or null>}}.
@@ -446,6 +451,18 @@ async def on_message(bot, message):
                 try:
                     import gogomember
                     system += gogomember.persona_line(bot, message.guild, message.author)
+                except Exception:
+                    pass
+                try:
+                    recent = []
+                    async for m in message.channel.history(limit=15, before=message):
+                        if m.content:
+                            recent.append(f"{m.author.display_name}: {m.content[:200]}")
+                    if recent:
+                        system += "\nRECENT_CHAT (oldest first):\n" + "\n".join(reversed(recent))
+                    roles = ", ".join(r.name for r in getattr(message.author, "roles", [])
+                                      if not r.is_default())
+                    system += f"\nSPEAKER: {message.author.display_name} roles: {roles or 'none'}"
                 except Exception:
                     pass
                 raw = await asyncio.to_thread(_gemini, bot.ai_key, system, question, True)
