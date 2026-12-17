@@ -478,7 +478,9 @@ async def on_message(bot, message):
                     joined = getattr(message.author, "joined_at", None)
                     system += (f"\nSPEAKER: {message.author.display_name} roles: {roles or 'none'}"
                                f" joined: {joined.date() if joined else '?'}"
-                               "\nKNOW THE MEMBERS: use RECENT_CHAT, roles and joined date to "
+                               "\nREPLY TO THE SPEAKER, not to a person he mentions: he may talk "
+                               "ABOUT adam to you - answer the speaker, do not address adam. "
+                               "KNOW THE MEMBERS: use RECENT_CHAT, roles and joined date to "
                                "recognise who he means even without a name; never say you "
                                "do not know a member who is in the server.")
                 except Exception:
