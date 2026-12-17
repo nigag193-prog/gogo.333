@@ -47,7 +47,7 @@ INSULT_WORDS = {
     "9awad", "9awd", "l9awad", "9lawi", "zab", "zbi", "tabon", "tboun",
     "khr", "khra", "waskh", "wskh", "mwsakh", "7mar", "bghal", "kelb",
     "mklakh", "mkalkh", "jahil", "khanz", "7ayawan", "zamel", "zaml",
-    "m9wd", "m9awd", "t9awd", "sabb", "sab", "n3l", "la3nat", "yank",
+    "m9wd", "m9awd", "t9awd", "t9wad", "t9wd", "9wad", "sabb", "sab", "n3l", "la3nat", "yank",
     "wldl9", "krk", "kark", "karkk", "zabi", "tramtk", "trmtk", "nkhachi",
     "كلب", "حمار", "قحبة", "قحب", "خرا", "وسخ", "متخلف", "غبي", "سير تقود",
     "زامل", "تقود", "بغل", "مكالخ", "جاهل", "خانز", "حيوان",
