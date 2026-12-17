@@ -47,7 +47,7 @@ INSULT_WORDS = {
     "9awad", "9awd", "l9awad", "9lawi", "zab", "zbi", "tabon", "tboun",
     "khr", "khra", "waskh", "wskh", "mwsakh", "7mar", "bghal", "kelb",
     "mklakh", "mkalkh", "jahil", "khanz", "7ayawan", "zamel", "zaml",
-    "m9wd", "m9awd", "t9awd", "t9wad", "t9wd", "9wad", "sabb", "sab", "n3l", "la3nat", "yank",
+    "m9wd", "m9awd", "t9awd", "t9wad", "t9wd", "9wad", "l97ba", "l9a7ba", "l9hba", "9a7ba", "sabb", "sab", "n3l", "la3nat", "yank",
     "wldl9", "krk", "kark", "karkk", "zabi", "tramtk", "trmtk", "nkhachi",
     "كلب", "حمار", "قحبة", "قحب", "خرا", "وسخ", "متخلف", "غبي", "سير تقود",
     "زامل", "تقود", "بغل", "مكالخ", "جاهل", "خانز", "حيوان",
@@ -253,6 +253,10 @@ def _looks_like_strong_insult(content):
     squashed = re.sub(r"[^\w\u0600-\u06ff]", "", collapsed)
     words = set(re.findall(r"[\w\u0600-\u06ff']+", collapsed))
     strong = INSULT_WORDS - WEAK_INSULT_WORDS
+    if re.search(r"(naes|n3as|n3s|na3s)\s+(mae|m3a|ma)\s+(khatk|khtak|mok|omok)", s):
+        return True
+    if re.search(r"(yadk|yadek|ydk)\s+fog\s+(zabi|zaby|tramtk)", s):
+        return True
     return bool(words & strong) or any(
         insult in collapsed or insult in squashed
         for insult in strong if len(insult) >= 5
