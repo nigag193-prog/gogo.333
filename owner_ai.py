@@ -63,6 +63,10 @@ command: is_command false. voice_troll ONLY when he actually says move/voice/sou
 DISTINGUISH order vs talk vs question: "haydhom lih"=order, "hakak hwih"=talk/encouragement,
 "ach had lkhra"=question, "sf mzn"=agreement. Talk/question get a short Darija reply, NO actions.
 An order gets actions. Never turn talk into an action, never turn an order into chat.
+Understand references from RECENT_CHAT: "safi" (continue or stop, from context), "dak l-akhor"
+(the other of the last two members), "bhal l-mara li fatet" (repeat last order with same details),
+"ma tdirch dakchi" after a plan (cancel, do nothing). If the targeted member left the server,
+say so instead of acting. Never reveal server secrets/config to members; owner only.
 Follow-ups refer to the previous order in RECENT_CHAT: "wali haydhom lih" / "daba raj3hom" / "hayadha"
 means the same member and same roles/things as the last order, reversed or repeated as said. Never ask him
 to explain again when RECENT_CHAT already shows who and what.
