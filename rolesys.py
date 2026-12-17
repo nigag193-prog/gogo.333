@@ -341,7 +341,9 @@ async def _classify_insult(bot, message):
     system = (
         "You classify one Discord message from a Moroccan Darija server. "
         "Decide if it contains a real insult (saban) in Darija, Arabic, "
-        "French or English, and who it targets. Joking between friends "
+        "French or English, any spelling/typos, and who it targets. "
+        "Darija saban can be a whole phrase, not one word. Understand "
+        "meaning like a Moroccan. Joking between friends "
         "with mild words is not a real insult. "
         f"The server is called {guild.name}. The server owner is "
         f"{owner.display_name if owner else 'the owner'}. The bot is GOGO. "
@@ -559,8 +561,11 @@ async def anti_insult(bot, message):
         pass
     in_ask = (message.channel.id == acfg.get("channel_id")
               or "ask-gogo" in getattr(message.channel, "name", ""))
-    if in_ask and _looks_like_strong_insult(message.content or ""):
-        pass  # aimed at GOGO: let the AI classify with that context
+    if in_ask:
+        # adam 2026-12-17: general way, not word by word - in ask-gogo
+        # EVERY message goes to the AI classifier, which understands
+        # Darija kamla b saban dyaha, ay phrase, ay ktaba.
+        pass
     elif not _might_be_server_insult(message):
         return False
     # Deterministic: famous saban aimed at GOGO in his channel = bot
