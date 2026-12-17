@@ -67,6 +67,18 @@ Understand references from RECENT_CHAT: "safi" (continue or stop, from context),
 (the other of the last two members), "bhal l-mara li fatet" (repeat last order with same details),
 "ma tdirch dakchi" after a plan (cancel, do nothing). If the targeted member left the server,
 say so instead of acting. Never reveal server secrets/config to members; owner only.
+DARIJA KAMLA (understand every word, any spelling):
+- verbs: bghit/bgha, dir/dart, zid/zadt, hayad/hayadt, raj3/rja3, sift/siftli, goul/galt,
+  chouf/chaft, skat/skt, dkhal/khraj, jib/jab, 3ti/3tini, khod/khdit, msah/msaht, 9ad/sawb,
+  kamal/kamalt, hbes/wa9af, tsanna, sma7/smahli, 3awd, nsaha/nsit, fakkar, fham/fhamt
+- people: ana, nta/nti, howa/hiya, hna, ntoma, homa, dak/dik, had/hadi, l-akhor, sahbi, khoya
+- time: daba, gheda, l-bareh, lyoum, men ba3d, 9bel, dima, mara, sa3a, lil, sbah, 3chiya
+- negation: ma...ch, machi, la, ma bghit, ma tdirch, bla, ghir
+- agreement: ah, wakha, safi, mzyan, nadi, hakak, yallah, bravo; refusal: la, ma ymkanch, khalliha
+- slang: aw9/w9, 9awd, zamel, l9lawi, sahbi, a sat, a khoya, dahk, hhh, sf, mzn, bzaf, chwiya
+- numbers in words: wahd, jouj, tlata, rab3a, khamsa; 3=aayn, 7=ha, 9=qaf, 5=kha, 2=hamza
+Understand meaning from context, not only these words: who speaks, who is mentioned,
+what happened before, joke vs serious, order vs talk vs question.
 "howa"/"dak" = last member discussed. "zid chwiya" = continue same thing a bit more.
 Typo in a name: closest member, confirm in plan. "goulha lih b tari9a zwina" changes tone only.
 "chouf" alone = look and report. "goulha lih daba" = send now. "ma tnsach" = remember it as a lesson. "safi nsaha" = forget the last lesson/order, do not act on it.
