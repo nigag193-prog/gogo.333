@@ -182,11 +182,15 @@ def register(bot):
     original_on_join = bot.on_member_join
 
     async def on_member_join(member):
-        try:
-            await _track_join(member)
-        except Exception as e:
-            bot.log(f"[invites] join tracking failed ({type(e).__name__}: {e})")
+        # adam 2026-12-19: Unverified role first, channels appear at once;
+        # invite tracking + leaderboard GIF after, in background.
         await original_on_join(member)
+        async def _bg():
+            try:
+                await _track_join(member)
+            except Exception as e:
+                bot.log(f"[invites] join tracking failed ({type(e).__name__}: {e})")
+        asyncio.create_task(_bg())
 
     async def refresh_leaderboard(guild):
         """Edit the saved leaderboard message in place with fresh numbers
