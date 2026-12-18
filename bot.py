@@ -415,9 +415,31 @@ class ServerBot(discord.Client):
             except discord.HTTPException as e:
                 self.log(f"Could not assign Unverified to {member}: {e}. Check bot role hierarchy and Manage Roles permission.")
 
+        # adam 2026-12-18: new account saw NO channels - welcome/verify
+        # must always be visible to Unverified/@everyone, repair perms.
+        for _cfg, _names in ((verification_cfg, ("verify", "verification")),
+                             (welcome_cfg, ("welcome",))):
+            _ch = guild.get_channel((_cfg or {}).get("channel_id") or 0)
+            if _ch is None:
+                _ch = next((c for c in guild.text_channels
+                            if any(n in c.name.lower() for n in _names)), None)
+            if _ch is not None:
+                for _role in (unverified_role,):
+                    if _role is None:
+                        continue
+                    try:
+                        _ow = _ch.overwrites_for(_role)
+                        if _ow.view_channel is not True:
+                            _ow.update(view_channel=True, read_message_history=True)
+                            await _ch.set_permissions(_role, overwrite=_ow)
+                    except Exception:
+                        pass
         cfg = welcome_cfg
         if cfg:
             channel = guild.get_channel(cfg.get("channel_id") or 0)
+            if channel is None:
+                channel = next((c for c in guild.text_channels
+                                if "welcome" in c.name.lower()), None)
             if channel and not self.external(guild, "welcome"):
                 text = cfg["message"].replace("{user}", member.mention).replace("{server}", guild.name)
                 try:
