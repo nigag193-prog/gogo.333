@@ -351,6 +351,11 @@ async def _classify_insult(bot, message):
         "the server itself or anything in it: channels, roles, rules), "
         "'bot' (insults GOGO the bot), 'staff' (insults admins/mods), "
         "'member' (insults a normal member only), 'none' (no insult). "
+        "REPORTING or QUOTING an insult is NOT insulting: 'rah taysabk' "
+        "(he is insulting you), 'galk ...', or repeating what someone "
+        "else said targets 'none' for the speaker. An insult aimed at a "
+        "named/mentioned normal member targets 'member' even in the "
+        "ask-GOGO channel. "
         'Reply ONLY JSON: {"insult": true/false, "target": "..."}')
     def _who(m):
         if m is None:
@@ -372,7 +377,9 @@ async def _classify_insult(bot, message):
              f"Message: {message.content[:500]}"]
     if "ask-gogo" in getattr(message.channel, "name", ""):
         lines.append("Context: this is the ask-GOGO channel; the author is "
-                     "talking TO GOGO the bot, so an insult here targets 'bot'.")
+                     "talking TO GOGO the bot, so an insult with no other "
+                     "target here targets 'bot' - unless he is reporting/"
+                     "quoting someone or insulting a named member.")
     if message.mentions:
         lines.append("Mentions: " + ", ".join(_who(m) for m in message.mentions))
     ref = getattr(getattr(message, "reference", None), "resolved", None)
@@ -381,9 +388,11 @@ async def _classify_insult(bot, message):
                      f"{(ref.content or '')[:200]}")
     try:
         import assistant
-        raw = await asyncio.to_thread(
+        # Fast path: never let classification stall the reply. On
+        # timeout the message passes (no warn) and the answer goes out.
+        raw = await asyncio.wait_for(asyncio.to_thread(
             assistant._gemini, getattr(bot, "ai_key", None), system,
-            "\n".join(lines), True)
+            "\n".join(lines), True), timeout=8)
         data = json.loads(re.sub(r"^```(?:json)?|```$", "", (raw or "").strip(),
                                  flags=re.I).strip())
         if data.get("insult") and data.get("target") in (
@@ -542,6 +551,43 @@ async def roles_request_check(bot, message):
     return True
 
 
+_TRIVIAL_WORDS = {
+    "salam", "salamu", "alaykum", "labas", "kidayer", "kidayr", "bikhir",
+    "hamdullah", "hamdulillah", "sba7", "lkhir", "msa", "bslama", "ah",
+    "wakha", "safi", "ok", "okay", "merci", "choukran", "shoukran",
+    "allah", "y3awnek", "y3awnk", "nadi", "mzyan", "zwin", "bravo",
+    "hh", "hhh", "hhhh", "lol", "mdr", "ptdr", "haha", "hahaha",
+}
+
+
+def _is_trivial_ask(content):
+    """adam 2026-12-17 fast path: greetings/emoji/links/commands in
+    ask-gogo must NOT pay an AI classifier call before the reply.
+    Only messages made ENTIRELY of trivial words skip it, so a real
+    phrase (insult or question) still reaches the classifier."""
+    s = (content or "").strip().casefold()
+    s = re.sub(r"<@!?\d+>", " ", s)                 # mentions
+    s = re.sub(r"https?://\S+", " ", s)             # links
+    if s.startswith(("/", "!")):
+        return True
+    words = re.findall(r"[\w\u0600-\u06ff']+", s)
+    if not words:
+        return True                                  # emoji / punctuation only
+    return all(w in _TRIVIAL_WORDS or re.fullmatch(r"h{2,}", w)
+               for w in words)
+
+
+def _is_reporting_insult(content):
+    """'rah taysabk' is NEWS, not an insult by the speaker (adam
+    2026-12-17): the reporter must never earn the warn. Only when the
+    message carries no strong insult of its own."""
+    s = (content or "").casefold()
+    if not re.search(r"(taysab\w*|kaysab\w*|kay-sab\w*|sabk|sabek|"
+                     r"gal\s+lik|galk)\b", s):
+        return False
+    return not _looks_like_strong_insult(content)
+
+
 async def anti_insult(bot, message):
     """GOGO guards the server (adam 2026-12-14): AI-classified insults
     against the server/owner/bot/staff earn a warn; member-vs-member is
@@ -563,9 +609,14 @@ async def anti_insult(bot, message):
               or "ask-gogo" in getattr(message.channel, "name", ""))
     if in_ask:
         # adam 2026-12-17: general way, not word by word - in ask-gogo
-        # EVERY message goes to the AI classifier, which understands
-        # Darija kamla b saban dyaha, ay phrase, ay ktaba.
-        pass
+        # every REAL message goes to the AI classifier, which understands
+        # Darija kamla b saban dyaha, ay phrase, ay ktaba. Trivial
+        # greetings/emoji/links/commands skip it (fast path, approved
+        # 2026-12-17) so the reply is not delayed by two AI calls.
+        if _is_trivial_ask(message.content or ""):
+            return False
+        if _is_reporting_insult(message.content or ""):
+            return False
     elif not _might_be_server_insult(message):
         return False
     # Deterministic: famous saban aimed at GOGO in his channel = bot
