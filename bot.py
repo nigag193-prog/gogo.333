@@ -416,21 +416,35 @@ class ServerBot(discord.Client):
                 self.log(f"Could not assign Unverified to {member}: {e}. Check bot role hierarchy and Manage Roles permission.")
 
         # adam 2026-12-18: new account saw NO channels - welcome/verify
-        # must always be visible to Unverified/@everyone, repair perms.
+        # must always be visible to Unverified, repair perms. His rule:
+        # Unverified sees them, Member does NOT (once verified they vanish).
+        _verified_id = verification_cfg.get("verified_role_id")
+        _verified_role = guild.get_role(int(_verified_id or 0)) if _verified_id else None
         for _cfg, _names in ((verification_cfg, ("verify", "verification")),
                              (welcome_cfg, ("welcome",))):
             _ch = guild.get_channel((_cfg or {}).get("channel_id") or 0)
             if _ch is None:
+                # Never fall back to a private lookalike (verify-logs etc.).
                 _ch = next((c for c in guild.text_channels
-                            if any(n in c.name.lower() for n in _names)), None)
+                            if any(n in c.name.lower() for n in _names)
+                            and not any(b in c.name.lower()
+                                        for b in ("log", "staff", "private"))), None)
             if _ch is not None:
-                for _role in (unverified_role,):
+                # (role, view) pairs: Unverified in, Member out. @everyone
+                # stays out too, unless there is no Unverified role at all -
+                # then a new member would see nothing, so let @everyone in
+                # and rely on the explicit Member deny to hide it post-verify.
+                for _role, _view in ((unverified_role, True),
+                                     (_verified_role, False),
+                                     (guild.default_role,
+                                      unverified_role is None)):
                     if _role is None:
                         continue
                     try:
                         _ow = _ch.overwrites_for(_role)
-                        if _ow.view_channel is not True:
-                            _ow.update(view_channel=True, read_message_history=True)
+                        if _ow.view_channel is not _view:
+                            _ow.update(view_channel=_view,
+                                       read_message_history=True)
                             await _ch.set_permissions(_role, overwrite=_ow)
                     except Exception:
                         pass
@@ -1786,8 +1800,9 @@ class ServerBot(discord.Client):
                 if unverified is not None and "permission_overwrites" not in cat:
                     cat_ow[everyone] = discord.PermissionOverwrite(view_channel=False)
                     cat_ow[unverified] = discord.PermissionOverwrite(view_channel=(gate), send_messages=False, read_message_history=True)
-                    if verified_role is not None and not gate:
-                        cat_ow[verified_role] = discord.PermissionOverwrite(view_channel=True)
+                    if verified_role is not None:
+                        # Gate category is Unverified-only; Member loses it.
+                        cat_ow[verified_role] = discord.PermissionOverwrite(view_channel=not gate)
                     for rn in ("👑 Owner", "💫 Co-Owner", "⚡ Admin", "🔰 Moderator", "🤝 Helper"):
                         rr = roles.get(rn)
                         if rr:
@@ -1810,8 +1825,8 @@ class ServerBot(discord.Client):
                             send_messages=False,
                             read_message_history=True,
                         )
-                        if verified_role is not None and not gate:
-                            await category.set_permissions(verified_role, view_channel=True)
+                        if verified_role is not None:
+                            await category.set_permissions(verified_role, view_channel=not gate)
                         for rn in ("👑 Owner", "💫 Co-Owner", "⚡ Admin", "🔰 Moderator", "🤝 Helper"):
                             rr = roles.get(rn)
                             if rr:
@@ -1835,10 +1850,15 @@ class ServerBot(discord.Client):
                     # dedicated welcome channel. Everything else stays hidden until
                     # the Member role is granted.
                     welcome_cfg = bp.get("welcome") or {}
+                    verify_cfg_bp = bp.get("verification") or {}
                     is_welcome_channel = ch.get("name") == welcome_cfg.get("channel")
+                    is_verify_channel = ch.get("name") == verify_cfg_bp.get("channel")
+                    # adam's rule: welcome/verify are Unverified-only; the
+                    # verified (Member) role must NOT see them.
+                    is_gate_channel = gate or is_welcome_channel or is_verify_channel
                     overwrites = {everyone: discord.PermissionOverwrite(view_channel=False)}
                     overwrites[unverified] = discord.PermissionOverwrite(
-                        view_channel=(gate or is_welcome_channel) if not allowed else False,
+                        view_channel=is_gate_channel if not allowed else False,
                         send_messages=False,
                         read_message_history=True,
                     )
@@ -1852,8 +1872,9 @@ class ServerBot(discord.Client):
                         for role in allowed:
                             overwrites[role] = discord.PermissionOverwrite(view_channel=True)
                     else:
-                        if verified_role is not None and not gate:
-                            overwrites[verified_role] = discord.PermissionOverwrite(view_channel=True)
+                        if verified_role is not None:
+                            overwrites[verified_role] = discord.PermissionOverwrite(
+                                view_channel=not is_gate_channel)
                         for rn in ("👑 Owner", "💫 Co-Owner", "⚡ Admin", "🔰 Moderator", "🤝 Helper"):
                             rr = roles.get(rn)
                             if rr:
@@ -1905,8 +1926,12 @@ class ServerBot(discord.Client):
                                     send_messages=False,
                                     read_message_history=True,
                                 )
-                                if verified_role is not None and not is_private:
-                                    await existing.set_permissions(verified_role, view_channel=True)
+                                if verified_role is not None:
+                                    # Welcome/verify vanish for Member; private
+                                    # channels stay hidden; the rest open up.
+                                    await existing.set_permissions(
+                                        verified_role,
+                                        view_channel=not (is_private or is_welcome or is_verify))
                         except discord.HTTPException as e:
                             self.log(f"Could not fix permissions on {existing.name}: {e}")
                     continue
@@ -1942,12 +1967,21 @@ class ServerBot(discord.Client):
                 for ch in cat.get("channels", [])
                 if ch.get("name")
             }
-            for live_channel in list(guild.text_channels) + list(guild.voice_channels):
+            gate_role_names = {
+                str(n).lower() for n in (
+                    verify_cfg_gate.get("unverified_role"),
+                    verify_cfg_gate.get("verified_role")) if n}
+            for live_channel in (list(guild.text_channels)
+                                 + list(guild.voice_channels)
+                                 + list(getattr(guild, "forum_channels", []) or [])
+                                 + list(getattr(guild, "stage_channels", []) or [])):
                 spec = blueprint_channel_by_name.get(live_channel.name) or {}
                 raw_ows = spec.get("permission_overwrites") or []
                 private_by_spec = bool(spec.get("private_roles"))
-                # Explicit @everyone view deny plus a role view allow means this is
-                # a deliberately private channel; preserve its intended staff access.
+                # Explicit @everyone view deny plus a NON-gate role view allow
+                # means a deliberately private (staff) channel. @everyone deny
+                # alone is just this gate's own doing on public channels -
+                # treating that as private would hide them all from Member.
                 everyone_view_denied = any(
                     str(ow.get("target", "")).lower() == "@everyone"
                     and (int(ow.get("deny") or 0) & 1024)
@@ -1955,11 +1989,13 @@ class ServerBot(discord.Client):
                 )
                 role_view_allowed = any(
                     ow.get("target_type") == "role"
-                    and str(ow.get("target", "")).lower() != "@everyone"
+                    and str(ow.get("target", "")).lower() not in (
+                        {"@everyone"} | gate_role_names)
                     and (int(ow.get("allow") or 0) & 1024)
                     for ow in raw_ows
                 )
-                is_private_gate = private_by_spec or everyone_view_denied
+                is_private_gate = private_by_spec or (
+                    everyone_view_denied and role_view_allowed)
                 is_open_gate = live_channel.name not in (welcome_name_gate, verify_name_gate)
                 try:
                     await live_channel.set_permissions(everyone, view_channel=False)
@@ -1969,10 +2005,12 @@ class ServerBot(discord.Client):
                         send_messages=False,
                         read_message_history=True,
                     )
-                    if verified_role is not None and not is_private_gate and is_open_gate:
-                        await live_channel.set_permissions(verified_role, view_channel=True)
-                    elif verified_role is not None and is_private_gate:
-                        await live_channel.set_permissions(verified_role, view_channel=False)
+                    if verified_role is not None:
+                        # Member: public yes; private and welcome/verify no.
+                        # Explicit False, never left as whatever was there.
+                        await live_channel.set_permissions(
+                            verified_role,
+                            view_channel=is_open_gate and not is_private_gate)
                 except discord.HTTPException as e:
                     self.log(f"Could not enforce verification gate on {live_channel.name}: {e}")
 
