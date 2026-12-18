@@ -158,8 +158,12 @@ def register(bot):
     @app_commands.describe(channel="Channel for adhan and adhkar")
     @app_commands.default_permissions(manage_guild=True)
     async def setup(inter: discord.Interaction, channel: discord.TextChannel):
+        if inter.guild is None or not inter.user.guild_permissions.manage_guild:
+            await inter.response.send_message("Manage Server permission required.", ephemeral=True)
+            return
         cfg = bot.config.setdefault(str(inter.guild.id), {})
-        cfg["adhkar"] = {"channel_id": channel.id, "sent": {}}
+        cfg["adhkar"] = {"channel_id": channel.id,
+                         "sent": (cfg.get("adhkar") or {}).get("sent") or {}}
         bot.persist()
         await inter.response.send_message(
             f"🕌 Safya! GOGO ghadi y-ktab **adhan** f {channel.mention} f kol sala "
@@ -172,6 +176,9 @@ def register(bot):
     @group.command(name="off", description="Stop adhan and adhkar posts")
     @app_commands.default_permissions(manage_guild=True)
     async def off(inter: discord.Interaction):
+        if inter.guild is None or not inter.user.guild_permissions.manage_guild:
+            await inter.response.send_message("Manage Server permission required.", ephemeral=True)
+            return
         cfg = bot.config.setdefault(str(inter.guild.id), {})
         cfg.pop("adhkar", None)
         bot.persist()
@@ -180,6 +187,9 @@ def register(bot):
     @group.command(name="now", description="Post adhan + adhkar right now (test)")
     @app_commands.default_permissions(manage_guild=True)
     async def now_cmd(inter: discord.Interaction):
+        if inter.guild is None or not inter.user.guild_permissions.manage_guild:
+            await inter.response.send_message("Manage Server permission required.", ephemeral=True)
+            return
         ok = await _post(bot, inter.guild, "Maghrib", "المغرب",
                          _now().strftime("%H:%M"))
         await inter.response.send_message(

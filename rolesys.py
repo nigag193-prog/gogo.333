@@ -625,7 +625,22 @@ async def anti_insult(bot, message):
     # classifier instead, so ordinary talk never earns a forced warn.
     forced = None
     if in_ask and _looks_like_strong_insult(message.content or ""):
-        forced = "bot"
+        # Member-vs-member / reporting / quoting: classifier decides,
+        # never force-warn the speaker (adam: member banter allowed).
+        _ref = getattr(getattr(message, "reference", None), "resolved", None)
+        _targets = list(message.mentions or [])
+        if _ref is not None and getattr(_ref, "author", None) is not None:
+            _targets.append(_ref.author)
+        _member_target = any(
+            m is not None and not getattr(m, "bot", False)
+            and m.id not in (guild.owner_id, guild.me.id)
+            and not _is_owner_founder(guild, guild.get_member(m.id) or m)
+            for m in _targets)
+        _reporting = bool(re.search(
+            r"(taysab\w*|kaysab\w*|gal\s+lik|galk|rah\s+gal)",
+            (message.content or "").casefold()))
+        if not _member_target and not _reporting:
+            forced = "bot"
     lock = _warn_locks.setdefault((guild.id, member.id), asyncio.Lock())
     async with lock:
         return await _anti_insult_locked(bot, message, guild, member, forced)

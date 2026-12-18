@@ -1470,7 +1470,7 @@ async def build_steps(bot, message, data, known):
                         except Exception as e:
                             out.append(f"❌ I could not undo \"{udesc}\": {e}")
                 return "\n".join(out)
-            steps.append({"desc": f"undo the last {n} action(s)", "confirm": False, "run": run, "ro": True})
+            steps.append({"desc": f"undo the last {n} action(s)", "confirm": True, "run": run})
         elif t in ("list_schedules", "cancel_schedule", "schedule", "temp_role") and _auto() is None:
             errors.append("automation.py is not installed, so I can not do that.")
         elif t == "list_schedules":
@@ -1645,7 +1645,9 @@ async def run_steps(steps, files=None, gid=None):
             try:
                 r = await s["run"]()
             except Exception:
-                # y-salla7 rassou: retry once before giving up
+                if not s.get("ro"):
+                    raise  # never blind-retry a side effect (double warn/purge/DM)
+                # y-salla7 rassou: read-only steps retry once
                 await asyncio.sleep(2)
                 r = await s["run"]()
             if isinstance(r, tuple):                      # (text, [discord.File...])
@@ -1914,6 +1916,24 @@ async def handle(bot, message):
                 return True
             if time.time() >= pend[0]:
                 _PENDING.pop(pend_key, None)
+    if is_owner(g, message.author):
+        # Cancel from ANY channel / any natural variant (adam 2026-12-17):
+        # a cancelled plan must never stay alive for a later "ah".
+        _raw = re.sub(r"<@!?\d+>", "", message.content or "")
+        _low = re.sub(r"\s+", " ", re.sub(r"[,;.!،؟?]+", " ",
+                      NAME_RE.sub("", _raw, count=1).strip().lower())).strip()
+        _low = re.sub(r"\s+a\s+gogo$", "", _low)
+        _cancel = ("ma tdirch dakchi", "ma dirch dakchi", "ma tdirch",
+                   "safi ma tdirch dakchi", "la ma tdirch dakchi",
+                   "safi ma tdirch", "safi nsaha", "nsa dakchi")
+        if _low in _cancel:
+            _had = [k for k in _PENDING if k[0] == g.id and k[2] == message.author.id]
+            for _k in _had:
+                _PENDING.pop(_k, None)
+            if _had:
+                await message.reply("Wakha, cancelé l-plan. Ma ghadi ndir walou.",
+                                    allowed_mentions=NO_PINGS)
+                return True
     cfg = bot.gcfg(g).get("assistant") or {}
     is_for_bot, text, in_gogo = addressed(bot, message, cfg)
     if not is_for_bot or not text:

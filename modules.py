@@ -231,7 +231,11 @@ class VerifyPanel(discord.ui.View):
                 "You are already verified.", ephemeral=True)
             return
 
-        if verified.is_default() or verified.managed:
+        _danger = ("administrator", "manage_roles", "manage_channels",
+                   "manage_guild", "kick_members", "ban_members",
+                   "moderate_members")
+        if (verified.is_default() or verified.managed
+                or any(getattr(verified.permissions, p, False) for p in _danger)):
             await interaction.response.send_message(
                 "The configured verified role cannot be assigned. "
                 "Staff must select a normal server role.",
@@ -294,6 +298,18 @@ class RoleButton(discord.ui.Button):
             return
 
         member = interaction.user
+        _danger = ("administrator", "manage_roles", "manage_channels",
+                   "manage_guild", "kick_members", "ban_members",
+                   "moderate_members")
+        _plain = role.name.lower()
+        if (role.is_default() or role.managed
+                or any(getattr(role.permissions, p, False) for p in _danger)
+                or role.name.startswith(("⭐ Level", "⚠️ Warn"))
+                or role.name in ("⭐ HR XP", "👻 Ghost")
+                or "owner" in _plain.split() or "founder" in _plain.split()):
+            await interaction.response.send_message(
+                "This role cannot be self-claimed.", ephemeral=True)
+            return
 
         try:
             if role in member.roles:

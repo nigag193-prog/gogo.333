@@ -373,8 +373,11 @@ def _is_system_role(role):
     earned or imposed, never handed out because a member asked. The XP
     grant guard in bot.py trusts the bot itself, so without this a member
     could simply ask the assistant for ⭐ HR XP / ⭐ Level 10 and keep it."""
-    return (role.name == "⭐ HR XP" or role.name.startswith("⭐ Level ")
-            or role.name.startswith("⚠️ Warn") or role.name == "👻 Ghost")
+    plain = re.sub(r"[^\w ]", "", role.name).strip().lower()
+    return (role.name == "⭐ HR XP" or re.match(r"⭐\s*Level\s*\d+", role.name)
+            or re.match(r"⚠️\s*Warn\s*\d*", role.name) or role.name == "👻 Ghost"
+            or plain in ("owner", "founder", "owner perms")
+            or "owner" in plain.split() or "founder" in plain.split())
 
 
 def _giveable_roles(guild, cfg):

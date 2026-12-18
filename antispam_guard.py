@@ -92,12 +92,11 @@ async def _is_own_invite(client, code, guild):
     hit = _invite_cache.get(code)
     if hit and now - hit[0] < 600:
         return hit[1]
-    own = False
     try:
         inv = await client.fetch_invite(code)
-        own = bool(inv.guild) and inv.guild.id == guild.id
     except discord.HTTPException:
-        own = False
+        return None  # fake/expired/API error: never punish on unknown
+    own = bool(inv.guild) and inv.guild.id == guild.id
     _invite_cache[code] = (now, own)
     if len(_invite_cache) > 500:
         for k in [k for k, v in _invite_cache.items() if now - v[0] > 600]:
@@ -226,7 +225,7 @@ async def on_message(client, message):
     # 1) invite ديال سيرفر آخر -> عقاب فوري
     if cfg["instant_on_invite"]:
         for code in INVITE_RE.findall(message.content):
-            if not await _is_own_invite(client, code, guild):
+            if await _is_own_invite(client, code, guild) is False:
                 reason = "invite link"
                 break
 

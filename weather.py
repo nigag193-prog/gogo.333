@@ -479,7 +479,7 @@ def register(bot):
             await inter.followup.send("❌ The search service did not answer. Try again in a minute.")
             return
         if place is None:
-            await inter.followup.send(f"I could not find a city called **{name[:60]}**.")
+            await inter.followup.send(f"I could not find a city called **{name[:60]}**.", allowed_mentions=discord.AllowedMentions.none())
             return
         try:
             emb, file = await build_message(place, "c")

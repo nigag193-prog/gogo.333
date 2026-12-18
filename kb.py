@@ -224,7 +224,9 @@ def context_for(guild, query, key=None, k=5, max_chars=1800):
 def kb_channel_ids(bot, guild, discover=False):
     cfg = bot.config.setdefault(str(guild.id), {})
     if "kb" not in cfg and discover:
-        cfg["kb"] = {"channel_ids": [c.id for c in guild.text_channels if KB_NAME_RE.search(c.name)]}
+        cfg["kb"] = {"channel_ids": [c.id for c in guild.text_channels
+                                     if KB_NAME_RE.search(c.name)
+                                     and c.permissions_for(guild.default_role).view_channel]}
         bot.persist()
     return list((cfg.get("kb") or {}).get("channel_ids") or [])
 

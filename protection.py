@@ -405,6 +405,11 @@ async def _record(bot, guild, kind, target_id):
 
 
 FOUNDER_RE = re.compile(r"(owner|founder|fonder|مؤسس|اونر|أونر)", re.I)
+def _is_owner_founder_role(role):
+    plain = re.sub(r"[^\w ]", "", re.sub(r"\[.*?\]", "", role.name)).strip().lower()
+    plain = re.sub(r"\s+", " ", plain)
+    return plain in ("owner", "founder", "fonder", "co owner", "hr owner",
+                     "hr founder", "مؤسس", "اونر", "أونر")
 
 
 def role_remover_allowed(bot, guild, user):
@@ -414,14 +419,9 @@ def role_remover_allowed(bot, guild, user):
         return False
     if user.id == guild.owner_id or (bot.user and user.id == bot.user.id):
         return True
-    try:
-        import owner_ai
-        if owner_ai.is_owner(guild, user):
-            return True
-    except Exception:
-        pass
+    # /giveownerperms = command GOGO only, NOT manual server power.
     member = guild.get_member(user.id)
-    return bool(member and any(FOUNDER_RE.search(r.name) for r in member.roles if not r.is_default()))
+    return bool(member and any(_is_owner_founder_role(r) for r in member.roles if not r.is_default()))
 
 
 async def _role_executor(guild, member, removed_ids):

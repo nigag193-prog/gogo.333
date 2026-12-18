@@ -12,6 +12,9 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 path = os.path.join(HERE, "assistant.py")
 src = open(path, encoding="utf-8").read()
+if "_groq" in src:
+    print("assistant.py already has Groq backup - this one-shot patch must NOT run again.")
+    sys.exit(1)
 
 NEW_MODELS = 'MODELS = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]'
 NEW_FUNC = '''def _gemini(key, system, question, as_json=False):

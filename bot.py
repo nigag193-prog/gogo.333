@@ -665,6 +665,16 @@ class ServerBot(discord.Client):
 
     async def on_member_update(self, before, after):
         guild = after.guild
+        # Guards run even if logs are external / building: XP and warn
+        # roles are earned/protected regardless of who logs.
+        added = [r for r in after.roles if r not in before.roles]
+        removed = [r for r in before.roles if r not in after.roles]
+        try:
+            await rolesys.warn_guard(self, before, after)
+        except Exception as e:
+            self.log(f"[warn] guard error: {e}")
+        added = await self._guard_xp_grants(before, after, added)
+        removed = await self._guard_xp_roles(before, after, removed)
         if guild.id in self.building or self.external(guild, "logs"):
             return
         if before.timed_out_until != after.timed_out_until:
@@ -684,14 +694,6 @@ class ServerBot(discord.Client):
                                      f"{after.mention} timeout was removed.", 0x2ECC71,
                                      [self._member_field(after), ("By", by)],
                                      member=after)
-        added = [r for r in after.roles if r not in before.roles]
-        removed = [r for r in before.roles if r not in after.roles]
-        try:
-            await rolesys.warn_guard(self, before, after)
-        except Exception as e:
-            self.log(f"[warn] guard error: {e}")
-        added = await self._guard_xp_grants(before, after, added)
-        removed = await self._guard_xp_roles(before, after, removed)
         if added or removed:
             fields = []
             if added:

@@ -52,8 +52,11 @@ def is_system_role(role):
     earned or imposed, never self-claimable, even if an admin ticked them
     in /get config by mistake. The XP grant guard trusts the bot itself,
     so a claim here would stick."""
-    return (role.name == "⭐ HR XP" or role.name.startswith("⭐ Level ")
-            or role.name.startswith("⚠️ Warn") or role.name == "👻 Ghost")
+    plain = re.sub(r"[^\w ]", "", role.name).strip().lower()
+    return (role.name == "⭐ HR XP" or re.match(r"⭐\s*Level\s*\d+", role.name)
+            or re.match(r"⚠️\s*Warn\s*\d*", role.name) or role.name == "👻 Ghost"
+            or plain in ("owner", "founder", "owner perms")
+            or "owner" in plain.split() or "founder" in plain.split())
 
 
 def risk(role):
@@ -518,7 +521,7 @@ async def refresh_panel(bot, guild):
         msg = await ch.fetch_message(int(cfg["message_id"]))
         banner = _banner()
         if banner:
-            await msg.edit(embed=panel_embed(pairs, guild), file=banner, view=None)
+            await msg.edit(embed=panel_embed(pairs, guild), attachments=[banner], view=None)
         else:
             await msg.edit(embed=panel_embed(pairs, guild), view=None)
         try:

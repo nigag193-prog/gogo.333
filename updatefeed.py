@@ -1,5 +1,6 @@
 
 """GOGO update announcements for the Hermanos server."""
+import asyncio
 import json
 import os
 import subprocess
@@ -101,7 +102,7 @@ async def on_ready(bot):
         print(f"[updates] Online announcement failed: {exc}")
         return
 
-    current = _git("rev-parse", "HEAD")
+    current = await asyncio.to_thread(_git, "rev-parse", "HEAD")
     if not current:
         print("[updates] Git commit unavailable")
         return
@@ -122,13 +123,11 @@ async def on_ready(bot):
         print("[updates] No new Git updates")
         return
 
-    subjects = _git(
-        "log", "--format=%s", f"{previous}..{current}"
-    ).splitlines()
+    subjects = (await asyncio.to_thread(
+        _git, "log", "--format=%s", f"{previous}..{current}")).splitlines()
 
-    changed = _git(
-        "diff", "--name-only", f"{previous}..{current}"
-    ).splitlines()
+    changed = (await asyncio.to_thread(
+        _git, "diff", "--name-only", f"{previous}..{current}")).splitlines()
 
     embed = discord.Embed(
         title="🆕 GOGO.333 — New Update",

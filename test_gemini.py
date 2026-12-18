@@ -37,7 +37,7 @@ if not keys:
     sys.exit(1)
 
 for name, key in keys.items():
-    print(f"\n== {name}  ({key[:6]}...{key[-4:]})")
+    print(f"\n== {name}")
     for model in MODELS:
         try:
             r = requests.post(URL.format(model=model),
