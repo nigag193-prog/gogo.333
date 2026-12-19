@@ -197,16 +197,29 @@ async def play_all_soundboard(bot, guild, member):
             pass
         await asyncio.sleep(1)
         bot.log(f"[voiceprank] soundboard: {len(sounds)} sounds in {channel.name}")
+        first_error = None
         for s in sounds:
             if member.voice is None or member.voice.channel is None:
                 break
+            if getattr(s, "available", True) is False:
+                continue
             try:
-                await channel.send_soundboard_sound(s)
+                # discord.py: VoiceChannel.send_sound (2.5+), NOT
+                # send_soundboard_sound (that name is disnake's) --
+                # the wrong name failed every sound silently.
+                await channel.send_sound(s)
                 played += 1
                 bot.log(f"[voiceprank] soundboard played {getattr(s,'name',s)}")
             except Exception as e:
                 bot.log(f"[voiceprank] soundboard {getattr(s,'name',s)} failed: {e}")
+                if played == 0:
+                    first_error = e
+                    break        # same failure would hit every sound
             await asyncio.sleep(4)
+        if played == 0 and first_error is not None:
+            return (f"❌ Dkhalt l {channel.name} walakin ta sound ma tla9: "
+                    f"{first_error}. Chouf permission Use Soundboard + Speak "
+                    f"dyal GOGO f had channel.")
     except Exception as e:
         return f"❌ Ma 9dartch ndkhol l voice: {e}"
     finally:
