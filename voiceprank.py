@@ -191,16 +191,22 @@ async def play_all_soundboard(bot, guild, member):
             vc = await channel.connect(timeout=15)
         elif vc.channel.id != channel.id:
             await vc.move_to(channel)
+        try:
+            await guild.change_voice_state(channel=channel, self_mute=False, self_deaf=False)
+        except Exception:
+            pass
         await asyncio.sleep(1)
+        bot.log(f"[voiceprank] soundboard: {len(sounds)} sounds in {channel.name}")
         for s in sounds:
             if member.voice is None or member.voice.channel is None:
                 break
             try:
                 await channel.send_soundboard_sound(s)
                 played += 1
+                bot.log(f"[voiceprank] soundboard played {getattr(s,'name',s)}")
             except Exception as e:
                 bot.log(f"[voiceprank] soundboard {getattr(s,'name',s)} failed: {e}")
-            await asyncio.sleep(2.5)
+            await asyncio.sleep(4)
     except Exception as e:
         return f"❌ Ma 9dartch ndkhol l voice: {e}"
     finally:
