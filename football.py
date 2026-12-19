@@ -181,7 +181,7 @@ LEAGUE_AR = {"PL": "الدوري الإنجليزي الممتاز", "PD": "ال
              "EC": "بطولة أوروبا", "WC": "كأس العالم",
              "DED": "الدوري الهولندي", "PPL": "الدوري البرتغالي",
              "ELC": "الدوري الإنجليزي الدرجة الأولى", "BSA": "الدوري البرازيلي"}
-PAGE_SIZE = 8
+PAGE_SIZE = 60  # adam: ga3 matches f tswira wahda
 _crest_cache = {}
 
 _AR_FONTS = ["/usr/share/fonts/truetype/noto/NotoKufiArabic-{}.ttf",
