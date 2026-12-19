@@ -73,7 +73,7 @@ def fetch(day, comp="ALL"):
         raise FootballError("no_key")
     ck = (day.isoformat(), comp)
     hit = _cache.get(ck)
-    if hit and time.time() - hit[0] < 300:
+    if hit and time.time() - hit[0] < 60:
         return hit[1]
     params = {"dateFrom": (day - datetime.timedelta(days=1)).isoformat(), "dateTo": (day + datetime.timedelta(days=2)).isoformat()}
     if comp != "ALL":
@@ -490,7 +490,7 @@ async def loop(bot):
             await refresh_panels(bot)
         except Exception as e:
             bot.log(f"[football] error: {e}")
-        await asyncio.sleep(600)
+        await asyncio.sleep(120)
 
 
 async def install(bot, guild, channel):
