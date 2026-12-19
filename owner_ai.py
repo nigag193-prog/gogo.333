@@ -164,6 +164,7 @@ Rules:
 - Use only channels, roles and categories that are listed below.
 - restore_roles: "raj3lo rolat li kano 3ando" = restore_roles (GOGO keeps a record of removed roles).
 - keep_only_roles: "hayid hada ga3 rolat khali lih gha member w legend" = keep_only_roles with exactly those kept roles. Never turn it into add_roles.
+- soundboard_all: "dkhal 3andi lvoice w tla9 ga3 soundboard d server" = join OWNER voice, play ALL server soundboard. NEVER turn it into voice_troll/move.
 - voice_troll: "move li smito X rah f voice 5 d marat w raj3o w dkhal 3ando l voice w tla9 chi 2 sondbord w khraj" = voice_troll with that name, times and sounds. This IS a command, never chat about it.
 - gogo_panel: "raj3 start chat" / the Start Chat button was deleted: re-post the panel.
 - purge: "msah ga3 messagat li kaynin hna #channel" = purge with all true and that channel id (the channel he names, NOT the channel he is writing in). "msah X messagat" = count X. Never cap "ga3/kolchi" at 50.
@@ -1205,6 +1206,15 @@ async def build_steps(bot, message, data, known):
                 return f"🤖 Raj3t **Start Chat** f #{target.name}."
             steps.append({"desc": f"re-post Start Chat panel in #{target.name}",
                           "confirm": False, "run": run})
+        elif t == "soundboard_all":
+            me = g.get_member(message.author.id)
+            if me is None or me.voice is None or me.voice.channel is None:
+                errors.append("Nta ma kaynch f voice daba."); continue
+            async def run(me=me):
+                import voiceprank as _vp
+                return await _vp.play_all_soundboard(bot, g, me)
+            steps.append({"desc": f"dkhol 3andek l {me.voice.channel.name} w tla9 ga3 soundboard d server",
+                          "confirm": False, "run": run})
         elif t == "voice_troll":
             in_voice = [m for m in g.members if not m.bot and m.voice and m.voice.channel]
             target = _match_voice_member(in_voice, a.get("name"), a.get("user_id"))
@@ -1703,7 +1713,11 @@ async def owner_command(bot, message, text, in_gogo):
     _last_cmd[g.id] = time.time()
     follow = _followup_role_data(bot, message, text)   # "wali haydhom lih"
     mass = None if follow else _mass_dm_content(text)  # code-detected: no AI can refuse it
-    if follow:
+    _sb = bool(re.search(r"soundboard|sondbord|sound bord", text or "", re.I)) and not re.search(r"ma\s+tla9|matla9", text or "", re.I)
+    if _sb and not follow and not mass:
+        data, known = {"is_command": True, "reply": "",
+                       "actions": [{"type": "soundboard_all"}]}, set()
+    elif follow:
         data, known = follow
     elif mass:
         data, known = {"is_command": True, "reply": "",

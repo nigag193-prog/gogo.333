@@ -169,6 +169,53 @@ async def prank_now(bot, guild, member, times=5, sounds=2):
             f"dkhalt 3ando w tla9t {played} sawt w khrajt.")
 
 
+async def play_all_soundboard(bot, guild, member):
+    """adam 2026-12-19: join MY voice and play ALL server soundboard sounds.
+    No moving anyone. Returns to /stay home after, or leaves."""
+    if member.voice is None or member.voice.channel is None:
+        return "❌ Nta ma kaynch f voice daba, dkhal l voice w 3awd goulha."
+    channel = member.voice.channel
+    sounds = list(getattr(guild, "soundboard_sounds", []) or [])
+    if not sounds:
+        try:
+            sounds = list(await guild.fetch_soundboard_sounds())
+        except Exception as e:
+            return f"❌ Ma 9dartch njib soundboard d server: {e}"
+    if not sounds:
+        return "❌ Server ma fih ta soundboard sound."
+    vc = guild.voice_client
+    home = vc.channel if vc is not None else None
+    played = 0
+    try:
+        if vc is None:
+            vc = await channel.connect(timeout=15)
+        elif vc.channel.id != channel.id:
+            await vc.move_to(channel)
+        await asyncio.sleep(1)
+        for s in sounds:
+            if member.voice is None or member.voice.channel is None:
+                break
+            try:
+                await channel.send_soundboard_sound(s)
+                played += 1
+            except Exception as e:
+                bot.log(f"[voiceprank] soundboard {getattr(s,'name',s)} failed: {e}")
+            await asyncio.sleep(2.5)
+    except Exception as e:
+        return f"❌ Ma 9dartch ndkhol l voice: {e}"
+    finally:
+        vc = guild.voice_client
+        if vc is not None:
+            try:
+                if home is None:
+                    await vc.disconnect(force=True)
+                elif home.id != channel.id:
+                    await vc.move_to(home)
+            except Exception:
+                pass
+    return f"🔊 Dkhalt 3andek l {channel.name} w tla9t {played}/{len(sounds)} soundboard d server kamlin."
+
+
 async def _watch_loop(bot):
     await bot.wait_until_ready()
     while not bot.is_closed():
