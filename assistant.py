@@ -516,10 +516,12 @@ async def on_message(bot, message):
                 except Exception:
                     pass
                 try:
-                    recent = []
+                    recent, own_recent = [], []
                     async for m in message.channel.history(limit=15, before=message):
                         if m.content:
                             recent.append(f"{m.author.display_name}: {m.content[:200]}")
+                            if m.author.id == bot.user.id:
+                                own_recent.append(m.content[:300])
                     if recent:
                         system += "\nRECENT_CHAT (oldest first):\n" + "\n".join(reversed(recent))
                     roles = ", ".join(r.name for r in getattr(message.author, "roles", [])
@@ -534,8 +536,21 @@ async def on_message(bot, message):
                                "do not know a member who is in the server.")
                 except Exception:
                     pass
+                system += ("\nNEVER REPEAT YOURSELF: your last replies are in RECENT_CHAT. "
+                           "Do not reuse the same sentence, joke, catchphrase or structure. "
+                           "Every reply different words, answer what he just said.")
                 raw = await asyncio.to_thread(_gemini, bot.ai_key, system, question, True)
                 answer, give_name = _parse_reply(raw)
+                # adam 2026-12-20: GOGO repeated same message - regenerate once if similar
+                if answer and own_recent:
+                    import difflib as _dl
+                    if max(_dl.SequenceMatcher(None, answer.casefold(), o.casefold()).ratio() for o in own_recent[:3]) > 0.55:
+                        raw2 = await asyncio.to_thread(_gemini, bot.ai_key,
+                            system + "\nYour previous draft repeated your last reply. Say it COMPLETELY differently, short, new words.",
+                            question, True)
+                        a2, g2 = _parse_reply(raw2)
+                        if a2:
+                            answer, give_name = a2, g2 or give_name
                 if not answer:
                     answer = ("سمح ليا، مخليش قدرت نجاوبك دابا... جرب ثاني من بعد! "
                               "ولا حل تذكرة فـ channel ديال support.")
