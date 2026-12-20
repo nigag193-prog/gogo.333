@@ -451,12 +451,67 @@ def _recently_sent(member_id):
     return False
 
 
+def _forget_sent(member_id):
+    """Release the dedupe claim when nothing was actually sent, so a rejoin
+    or retry inside the window is not silently swallowed."""
+    try:
+        with open(_SENT_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+        data.pop(str(member_id), None)
+        tmp = _SENT_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        os.replace(tmp, _SENT_FILE)
+    except Exception:
+        pass
+
+
+def render_welcome_png(server_name, member_name, member_number,
+                       avatar_png=None, theme=None):
+    """Static fallback card, built without the GIF path so it still works
+    when GIF rendering itself is what failed."""
+    theme_rgb = [_hex(c) for c in (theme or DEFAULT_THEME)]
+    bg_frames, _animated = _load_bg()
+    if bg_frames:
+        im = bg_frames[0].copy().convert("RGBA")
+        im.alpha_composite(Image.new("RGBA", (W, H), (6, 3, 8, 105)))
+    else:
+        im = Image.new("RGBA", (W, H), (10, 6, 14, 255))
+    cx = W // 2
+    if avatar_png:
+        try:
+            av = _circle_avatar(avatar_png, 190)
+            ax, ay = 1075 - 95, H // 2 - 95
+            cx = 60 + (ax - 60) // 2
+            im.paste(av, (ax, ay), av)
+        except Exception:
+            pass
+    title, title_glow = _build_title(server_name, str(member_name), cx, theme_rgb)
+    im.alpha_composite(title_glow)
+    im.alpha_composite(title)
+    d = ImageDraw.Draw(im)
+    gold = (255, 205, 90)
+    f_small = _font(22, True)
+    d.text((60, H - 42), "powered by GOGO", font=f_small,
+           fill=(150, 150, 170, 220), anchor="lm")
+    d.text((W - 60, H - 42), f"MEMBER #{member_number}", font=f_small,
+           fill=gold + (255,), anchor="rm")
+    out = io.BytesIO()
+    im.convert("RGB").save(out, format="PNG")
+    return out.getvalue()
+
+
 async def send_welcome(bot, member):
     guild = member.guild
     if _recently_sent(member.id):
+        bot.log(f"[welcomecard] {member} skipped: card already sent "
+                f"in the last {DEDUPE_WINDOW}s (dedupe)")
         return
     cfg = (bot.config.get(str(guild.id)) or {}).get("welcome") or {}
     if cfg.get("card") is False:
+        bot.log(f"[welcomecard] {member} skipped: welcome card is OFF "
+                f"in config (welcome.card=false)")
+        _forget_sent(member.id)
         return
     ch = guild.get_channel(int(cfg.get("channel_id") or 0))
     if ch is not None and not ch.permissions_for(guild.me).send_messages:
@@ -475,6 +530,16 @@ async def send_welcome(bot, member):
                 except Exception:
                     continue
     if ch is None:
+        bot.log(f"[welcomecard] {member} skipped: no channel where GOGO "
+                f"can send (welcome channel_id={cfg.get('channel_id')!r})")
+        _forget_sent(member.id)
+        return
+    perms = ch.permissions_for(guild.me)
+    if not getattr(perms, "attach_files", True):
+        # Text welcome can still post; only the card file is blocked.
+        bot.log(f"[welcomecard] {member} skipped: GOGO lacks Attach Files "
+                f"in #{getattr(ch, 'name', ch.id)} - grant it there")
+        _forget_sent(member.id)
         return
     avatar = None
     try:
@@ -491,16 +556,24 @@ async def send_welcome(bot, member):
     except Exception as e:
         bot.log(f"[welcomecard] gif failed {type(e).__name__}: {e} - static fallback")
         try:
-            from PIL import Image as _Im
-            _f = _Im.open(io.BytesIO(gif)).convert("RGB") if 'gif' in locals() else None
-        except Exception:
-            _f = None
-        if _f is not None:
-            _b = io.BytesIO(); _f.save(_b, format="PNG"); _b.seek(0)
-            try:
-                await ch.send(file=discord.File(_b, filename="welcome.png"))
-            except Exception as e2:
-                bot.log(f"[welcomecard] fallback failed: {e2}")
+            if 'gif' in locals() and gif:
+                _f = Image.open(io.BytesIO(gif)).convert("RGB")
+                _b = io.BytesIO(); _f.save(_b, format="PNG")
+                png = _b.getvalue()
+            else:
+                # Rendering itself failed: build the static card directly,
+                # the old fallback sent nothing in exactly this case.
+                png = await asyncio.to_thread(
+                    render_welcome_png, guild.name, member.display_name,
+                    guild.member_count or 0, avatar, theme)
+            await ch.send(file=discord.File(io.BytesIO(png),
+                                            filename="welcome.png"))
+            bot.log(f"[welcomecard] {member} static fallback sent "
+                    f"({len(png)//1024}KB)")
+        except Exception as e2:
+            bot.log(f"[welcomecard] fallback failed "
+                    f"{type(e2).__name__}: {e2}")
+            _forget_sent(member.id)
 
 
 def register(bot):
