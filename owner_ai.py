@@ -891,6 +891,26 @@ async def build_steps(bot, message, data, known):
                 await bot.event_log(g, "mod", "🔇 Timeout (owner via GOGO)", f"{m.mention} — {mins} min — {reason}", 0xE67E22)
                 return f"🔇 {m.mention} muted for {mins} min."
             steps.append({"desc": f"timeout {m.display_name} {mins} min", "confirm": False, "run": run})
+        elif t == "unban":
+            # adam 2026-12-20: banned member is NOT in server, find in ban list
+            target_id = None
+            try: target_id = int(str(a.get("user_id")))
+            except (TypeError, ValueError): pass
+            target_name = str(a.get("name") or "").strip().casefold()
+            found = None
+            try:
+                async for entry in g.bans(limit=None):
+                    u = entry.user
+                    if (target_id and u.id == target_id) or (target_name and target_name in (u.name.casefold(), (u.display_name or "").casefold())):
+                        found = u; break
+            except Exception as e:
+                errors.append(f"Ma 9dartch nchouf ban list: {e}"); continue
+            if found is None:
+                errors.append(f"Ma l9itch {a.get('name') or target_id} f ban list."); continue
+            async def run(found=found):
+                await g.unban(found, reason="adam gal hayid ban")
+                return f"✅ Hayadt ban l {found.display_name}, y9dar ydkhal daba b invite."
+            steps.append({"desc": f"hayid ban l {found.display_name}", "confirm": False, "run": run})
         elif t in ("kick", "ban"):
             m, err = member_of(a)
             if err: errors.append(err); continue
@@ -1713,15 +1733,24 @@ async def owner_command(bot, message, text, in_gogo):
     _last_cmd[g.id] = time.time()
     follow = _followup_role_data(bot, message, text)   # "wali haydhom lih"
     mass = None if follow else _mass_dm_content(text)  # code-detected: no AI can refuse it
+    _ub = re.search(r"(?:hayid|hayd|hiyad|unban|deban|debanitih|raj3ou|raj3o)\b[^\n]*?\b(?:ban|lhada|lih)?\s*([A-Za-z0-9_.]{2,}|\d{17,20})?", text or "", re.I) if re.search(r"unban|deban|hayi?d\s+ban|ban\s+lhada", text or "", re.I) else None
+    if _ub and not follow and not mass:
+        _ids = re.findall(r"\d{17,20}", text or "")
+        _names = [w for w in re.findall(r"[A-Za-z][A-Za-z0-9_.]{2,}", text or "") if w.casefold() not in ("gogo","hayid","hayd","ban","lhada","unban","wahd","smito","debanitih","deban")]
+        data, known = {"is_command": True, "reply": "", "actions": [{"type": "unban", "user_id": _ids[0] if _ids else None, "name": _names[-1] if _names else ""}]}, set()
+    elif False:
+        pass
     _sb = bool(re.search(r"soundboard|sondbord|sound bord", text or "", re.I)) and not re.search(r"ma\s+tla9|matla9", text or "", re.I)
-    if _sb and not follow and not mass:
+    if _sb and not follow and not mass and not _ub:
         data, known = {"is_command": True, "reply": "",
                        "actions": [{"type": "soundboard_all"}]}, set()
-    elif follow:
+    elif follow and not _ub:
         data, known = follow
-    elif mass:
+    elif mass and not _ub:
         data, known = {"is_command": True, "reply": "",
                        "actions": [{"type": "mass_dm", "content": mass}]}, set()
+    elif _ub:
+        pass
     else:
         key = _key(bot, g)
         if not key:
