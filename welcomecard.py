@@ -482,13 +482,25 @@ async def send_welcome(bot, member):
     except Exception:
         pass
     theme = cfg.get("theme") if isinstance(cfg.get("theme"), list) else None
-    gif = await asyncio.to_thread(render_welcome_gif, guild.name,
-                                  member.display_name,
-                                  guild.member_count or 0, avatar, theme)
     try:
+        gif = await asyncio.to_thread(render_welcome_gif, guild.name,
+                                      member.display_name,
+                                      guild.member_count or 0, avatar, theme)
+        bot.log(f"[welcomecard] {member} gif {len(gif)//1024}KB")
         await ch.send(file=discord.File(io.BytesIO(gif), filename="welcome.gif"))
-    except discord.HTTPException as e:
-        bot.log(f"[welcomecard] cannot send in {guild.name}: {e}")
+    except Exception as e:
+        bot.log(f"[welcomecard] gif failed {type(e).__name__}: {e} - static fallback")
+        try:
+            from PIL import Image as _Im
+            _f = _Im.open(io.BytesIO(gif)).convert("RGB") if 'gif' in locals() else None
+        except Exception:
+            _f = None
+        if _f is not None:
+            _b = io.BytesIO(); _f.save(_b, format="PNG"); _b.seek(0)
+            try:
+                await ch.send(file=discord.File(_b, filename="welcome.png"))
+            except Exception as e2:
+                bot.log(f"[welcomecard] fallback failed: {e2}")
 
 
 def register(bot):
