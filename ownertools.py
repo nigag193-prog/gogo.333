@@ -25,6 +25,7 @@ State is saved per server in guild_config.json -> "<server id>": {"ownertools": 
 lock is still ON, voice channels are swept once.
 """
 import asyncio
+import os
 import re
 
 import discord
@@ -37,6 +38,7 @@ SHUTUP_PHRASE = "sir hta traba w t3raf thdar 3ad twali tktb"
 CLUTTER_RE = re.compile(r"quran|music", re.I)                            # leftover Quran / music channels
 DENIED = "❌ Ma3andkch permission. Had l-commande ghir l-owner li y9dar y-dirha."
 OWNER_PERMS_ROLE = "👑 Owner Perms"   # /giveownerperms role (Administrator)
+_RAR_RUNNING = set()                # guild ids where /removeallroles is running
 
 
 def _cfg(bot, guild):
@@ -53,12 +55,15 @@ def _protected(guild, member):
 
 
 def _is_owner(guild, user):
-    """Server owner or Owner role holder (Founder alone is not enough for /removeallroles)."""
+    """Server owner or Owner role holder (Founder alone is not enough for /removeallroles).
+    The "Owner Perms" role (given by /giveownerperms) does NOT count as an Owner role."""
     if user is None:
         return False
     if user.id == guild.owner_id:
         return True
-    return _has_role(guild.get_member(user.id), OWNER_RE)
+    member = guild.get_member(user.id)
+    return bool(member and any(OWNER_RE.search(r.name) and r.name != OWNER_PERMS_ROLE
+                               for r in member.roles if not r.is_default()))
 
 
 def _can_moderate(interaction):
@@ -112,7 +117,41 @@ class _ConfirmRemoveAll(discord.ui.View):
 
     async def _run(self, interaction):
         guild = interaction.guild
+        if guild.id in _RAR_RUNNING:
+            try:
+                await interaction.edit_original_response(content="⏳ /removeallroles deja khddam f had server.")
+            except discord.HTTPException:
+                pass
+            return
+        _RAR_RUNNING.add(guild.id)
+        try:
+            await self._run_inner(interaction)
+        finally:
+            _RAR_RUNNING.discard(guild.id)
+
+    def _save_backup(self, guild):
+        """Save {member_id: [role_ids]} before touching anything, so the roles can be given back."""
+        import json
+        import time
+        folder = os.path.join(os.environ.get("DATA_DIR") or os.path.dirname(os.path.abspath(__file__)),
+                              "backups", str(guild.id))
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, f"removeallroles_{int(time.time())}.json")
+        data = {str(m.id): [r.id for r in m.roles if not r.is_default() and not r.managed]
+                for m in guild.members if not m.bot}
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        return path
+
+    async def _run_inner(self, interaction):
+        guild = interaction.guild
         me = guild.me
+        try:
+            backup_path = await asyncio.to_thread(self._save_backup, guild)
+        except OSError as e:
+            await interaction.edit_original_response(
+                content=f"❌ Ma9drtch ndir backup dyal roles ({e}). Ma t7ayed walou.")
+            return
         changed = removed = skipped = failed = 0
         for member in list(guild.members):
             if member.bot or _protected(guild, member):
@@ -130,6 +169,7 @@ class _ConfirmRemoveAll(discord.ui.View):
                 failed += 1
             await asyncio.sleep(0.05)                       # stay friendly with Discord rate limits
         text = (f"✅ **Salina.** T7aydo **{removed} roles** men **{changed} members**.\n"
+                f"💾 Backup dyal roles: `{os.path.relpath(backup_path)}`\n"
                 f"⏭️ {skipped} t-skipaw (Owner / Founder / bots, roles dyalhom b9aw).")
         if failed:
             text += (f"\n⚠️ {failed} members ma t9derch (roles fo9 role dyal GOGO wla permission na9sa). "

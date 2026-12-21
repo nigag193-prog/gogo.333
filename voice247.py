@@ -56,6 +56,12 @@ async def ensure(bot, gid):
     guild, ch = _target(bot, gid)
     if guild is None or ch is None:
         return None
+    try:
+        import voiceprank
+        if guild.id in voiceprank._busy:          # GOGO is playing audio in another channel: come back later
+            return None
+    except ImportError:
+        pass
     lock = _locks.setdefault(str(gid), asyncio.Lock())
     if lock.locked():
         return None

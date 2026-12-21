@@ -111,8 +111,12 @@ def _load():
 
 
 def _save(d):
-    with open(_path(), "w", encoding="utf-8") as f:
+    tmp = _path() + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(d, f, ensure_ascii=False)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, _path())            # a crash in the middle can never leave a half-written file
 
 
 def add_schedule(gid, by, chan, when, repeat, actions, known, label):

@@ -270,6 +270,9 @@ async def restore(guild, data):
 
 
 # ---------------------------------------------------------------- lockdown
+_LOCKING = set()      # guild ids where /serverlock is running right now
+
+
 def _lock_path(gid):
     return os.path.join(_data_dir(), f"lockdown_{gid}.json")
 
@@ -788,11 +791,15 @@ def register(bot):
     async def lockdown_cmd(inter: discord.Interaction, reason: Optional[str] = "lockdown"):
         if not await _owner_only(inter):
             return
-        if os.path.exists(_lock_path(inter.guild_id)):
+        if os.path.exists(_lock_path(inter.guild_id)) or inter.guild_id in _LOCKING:
             await inter.response.send_message("The server is already locked. Use /serverunlock.", ephemeral=True)
             return
-        await inter.response.defer(ephemeral=True)
-        done, failed = await do_lockdown(inter.guild, reason or "lockdown")
+        _LOCKING.add(inter.guild_id)          # set BEFORE any await: a second run can never start
+        try:
+            await inter.response.defer(ephemeral=True)
+            done, failed = await do_lockdown(inter.guild, reason or "lockdown")
+        finally:
+            _LOCKING.discard(inter.guild_id)
         await inter.followup.send(f"🔒 Lockdown ON: **{done}** channels locked"
                                   + (f", {failed} failed (check my permissions)" if failed else "")
                                   + ". Use /serverunlock to open them again.", ephemeral=True)

@@ -59,7 +59,7 @@ DEFAULTS = {
     "instant_on_invite": True,   # invite ديال سيرفر آخر = عقاب فوري
     "action": "kick",            # "kick" ولا "mute" (mute = رولات محيودة + timeout)
     "delete_back_hours": 2,      # كيمسح رسائلو ديال آخر شحال ساعة
-    "mute_minutes": 43200,       # 28 يوم (فـ حالة action="mute")
+    "mute_minutes": 40320,       # 28 يوم (الحد الأقصى ديال Discord) (فـ حالة action="mute")
 }
 
 INVITE_RE = re.compile(r"(?:discord\.gg/|discord(?:app)?\.com/invite/)(\w+)", re.I)

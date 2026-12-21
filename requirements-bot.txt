@@ -4,3 +4,6 @@ pillow
 PyNaCl
 davey
 imageio-ffmpeg
+tzdata
+arabic-reshaper
+python-bidi

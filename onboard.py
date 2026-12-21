@@ -261,7 +261,7 @@ async def run(bot, guild):
         notes.append("Verification was **not** added because your server already has members (it would lock them). Tell me if you want it.")
     old_logs = [c for c in found["logs"] if c.name not in LOGS.values()]
     emb = report(guild, created, found, create, notes, old_logs)
-    sent = await deliver(bot, guild, emb, OldLogsView(guild, old_logs) if old_logs else None, g)
+    sent = await deliver(bot, guild, emb, OldLogsView(guild, old_logs[:8]) if old_logs else None, g)
     print(f"[onboard] {guild.name}: done, report sent by {sent}")
     return {"created": created, "found": {k: [c.name for c in v] for k, v in found.items() if v}, "sent": sent}
 

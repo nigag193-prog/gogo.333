@@ -427,6 +427,15 @@ def register(bot):
             await interaction.response.send_message(
                 f"You need {it['price'] - b} more {COIN}.", ephemeral=True)
             return
+        # take the coins first with ONE atomic statement (no await in between), refund if the role fails
+        cur = bot.db.conn.execute(
+            "UPDATE coins SET balance = balance - ? WHERE guild=? AND user=? AND balance >= ?",
+            (it["price"], gid, member.id, it["price"]))
+        bot.db.conn.commit()
+        if cur.rowcount != 1:
+            await interaction.response.send_message(
+                "Not enough coins (or another purchase was faster).", ephemeral=True)
+            return
         try:
             if eco.get("exclusive", True):
                 owned = {s["role_id"] for s in shop_items}
@@ -435,12 +444,15 @@ def register(bot):
                     await member.remove_roles(*others, reason="shop")
             await member.add_roles(role, reason="shop purchase")
         except discord.HTTPException:
+            bot.db.conn.execute("UPDATE coins SET balance = balance + ? WHERE guild=? AND user=?",
+                                (it["price"], gid, member.id))
+            bot.db.conn.commit()
             await interaction.response.send_message(
-                "I cannot give that role (my role must be above it).", ephemeral=True)
+                "I cannot give that role (my role must be above it). Coins refunded.", ephemeral=True)
             return
-        _save(bot.db.conn, gid, member.id, balance=b - it["price"])
+        new_b, _, _ = _row(bot.db.conn, gid, member.id)
         await interaction.response.send_message(
-            f"Bought **{it['name']}**! Balance: **{b - it['price']}** {COIN}", ephemeral=True)
+            f"Bought **{it['name']}**! Balance: **{new_b}** {COIN}", ephemeral=True)
 
     @buy.autocomplete("item")
     async def buy_autocomplete(interaction: discord.Interaction, current: str):

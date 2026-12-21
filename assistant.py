@@ -494,7 +494,7 @@ async def on_message(bot, message):
             give_name = requested.name if requested is not None else None
             note = await _grant(bot, message, giveable, give_name)
             if note:
-                await message.reply(_with_catch(note))
+                await message.reply(_with_catch(note), allowed_mentions=discord.AllowedMentions.none())
                 return
 
         if not getattr(bot, "ai_key", None):
@@ -559,7 +559,7 @@ async def on_message(bot, message):
         if note:
             answer = f"{note}\n\n{answer}"
         for i in range(0, len(answer), 1900):
-            await message.reply(answer[i:i + 1900])
+            await message.reply(answer[i:i + 1900], allowed_mentions=discord.AllowedMentions.none())
     except Exception as e:
         bot.log(f"Assistant error: {e}")
 
