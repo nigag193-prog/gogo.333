@@ -868,11 +868,18 @@ class ServerBot(discord.Client):
     async def on_message(self, message):
         if message.author.bot or not message.guild:
             return
-        # adam 2026-12-21: info channels - any member message deleted instantly
+        # adam 2026-12-21: info channels - any member message deleted instantly.
+        # A thread under one of them counts too: send_messages=False on the
+        # parent does not stop thread messages (separate permission), and the
+        # thread's own name would not match, so check the parent name as well.
         _info = ("live-kick-twitch","free-games","currency","weather","welcome",
                  "promo-games","updates","rules","get-rol")
+        _names = [(message.channel.name or "").casefold()]
+        _parent = getattr(message.channel, "parent", None)
+        if _parent is not None:
+            _names.append((_parent.name or "").casefold())
         if (message.author.id != message.guild.owner_id
-                and any(k in (message.channel.name or "").casefold() for k in _info)):
+                and any(k in n for n in _names for k in _info)):
             try:
                 await message.delete()
             except Exception as e:
