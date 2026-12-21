@@ -1479,7 +1479,7 @@ async def build_steps(bot, message, data, known):
                 add_undo("channel access back", undo)
                 bits = ", ".join(f"{k}={'yes' if v else 'no'}"
                                  for k, v in changes.items())
-                return f"✅ {len(roles_list)} role f {done} channel ({scope}): {bits}"
+                return f"✅ {len(roles_list)} role f {len(targets)} channel ({scope}): {bits}"
             bits = ", ".join(f"{k}={'yes' if v else 'no'}" for k, v in changes.items())
             steps.append({"desc": f"channel access {'GA3 ROLES' if _all_roles else role.name} ({scope}): {bits}",
                           "confirm": False, "run": run})
@@ -1747,16 +1747,21 @@ async def owner_command(bot, message, text, in_gogo):
         data, known = {"is_command": True, "reply": "", "actions": [{"type": "unban", "user_id": _ids[0] if _ids else None, "name": _names[-1] if _names else ""}]}, set()
     elif False:
         pass
+    _ch_ids = re.findall(r"<#(\d+)>", text or "")
+    _nafs = bool(_ch_ids) and bool(re.search(r"nafs\s*chi|hta\s*rol|hta\s*wahd|ma\s*yktb|mat9dar|ma\s*tsift", text or "", re.I))
+    if _nafs and not follow and not mass and not _ub:
+        data, known = {"is_command": True, "reply": "", "actions": [
+            {"type": "channel_access", "role": "*", "scope": cid, "send": False} for cid in _ch_ids]}, set()
     _sb = bool(re.search(r"soundboard|sondbord|sound bord", text or "", re.I)) and not re.search(r"ma\s+tla9|matla9", text or "", re.I)
-    if _sb and not follow and not mass and not _ub:
+    if _sb and not follow and not mass and not _ub and not _nafs:
         data, known = {"is_command": True, "reply": "",
                        "actions": [{"type": "soundboard_all"}]}, set()
-    elif follow and not _ub:
+    elif follow and not _ub and not _nafs:
         data, known = follow
-    elif mass and not _ub:
+    elif mass and not _ub and not _nafs:
         data, known = {"is_command": True, "reply": "",
                        "actions": [{"type": "mass_dm", "content": mass}]}, set()
-    elif _ub:
+    elif _ub or _nafs:
         pass
     else:
         key = _key(bot, g)
