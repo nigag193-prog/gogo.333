@@ -1422,7 +1422,7 @@ async def build_steps(bot, message, data, known):
             _all_roles = str(a.get("role") or "").strip() in ("*", "all", "kolchi", "ga3")
             if _all_roles:
                 roles_list = [r for r in g.roles if not r.managed and not r.is_default()
-                              and not OWNER_RE.search(r.name)]
+                              and not __import__("re").search(r"owner|founder", r.name, __import__("re").I)]
                 role = roles_list[0] if roles_list else None
             else:
                 role, _sugg = find_role(g, a.get("role")); roles_list = [role] if role else []
