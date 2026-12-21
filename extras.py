@@ -436,6 +436,7 @@ def register(bot):
             await interaction.response.send_message(
                 "Not enough coins (or another purchase was faster).", ephemeral=True)
             return
+        others = []
         try:
             if eco.get("exclusive", True):
                 owned = {s["role_id"] for s in shop_items}
@@ -447,6 +448,9 @@ def register(bot):
             bot.db.conn.execute("UPDATE coins SET balance = balance + ? WHERE guild=? AND user=?",
                                 (it["price"], gid, member.id))
             bot.db.conn.commit()
+            if others:
+                try: await member.add_roles(*others, reason="shop refund restore")
+                except discord.HTTPException: pass
             await interaction.response.send_message(
                 "I cannot give that role (my role must be above it). Coins refunded.", ephemeral=True)
             return

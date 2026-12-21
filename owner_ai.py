@@ -1911,7 +1911,7 @@ async def _bring_to_me(bot, message):
     done, failed = [], []
     for target in targets[:5]:
         perms = target.guild_permissions
-        if (target.id == message.guild.owner_id or perms.administrator or perms.move_members
+        if not is_owner(message.guild, message.author) and (target.id == message.guild.owner_id or perms.administrator or perms.move_members
                 or perms.manage_messages or is_owner(message.guild, target)):
             failed.append(f"{target.display_name} staff / owner, ma n9drch njibou")
             continue
