@@ -35,7 +35,7 @@ import discord
 import requests
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-MAX_ACTIONS = 5
+MAX_ACTIONS = 20
 # a role with one of these permissions needs the owner's button press before it is created / changed
 DANGEROUS_PERMS = {"administrator", "manage_guild", "manage_roles", "manage_channels", "ban_members", "kick_members",
                    "manage_webhooks", "mention_everyone", "moderate_members", "manage_messages"}
