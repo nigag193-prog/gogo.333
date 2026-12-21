@@ -875,8 +875,11 @@ class ServerBot(discord.Client):
                 and any(k in (message.channel.name or "").casefold() for k in _info)):
             try:
                 await message.delete()
-            except Exception:
-                pass
+            except Exception as e:
+                # never silent: if Manage Messages is missing here the
+                # message stays, and the log must say why
+                self.log(f"[info-channel] could not delete in "
+                         f"#{message.channel.name}: {e}")
             return
         if await rolesys.apology_check(self, message):
             return

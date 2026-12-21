@@ -1081,12 +1081,19 @@ async def _warn2_reminder_loop(bot):
                         continue
                     if time.time() - float(since) < 86400:
                         continue
+                    # adam 2026-12-21: once a day PER MEMBER, remembered
+                    # across restarts - a restart must not tag him again.
+                    last = (cfg.get("warn2_last_tag") or {}).get(str(uid))
+                    if last and time.time() - float(last) < 86400:
+                        continue
                     await chan.send(
                         f"🤖 {member.mention} mazal ma gulti smahli ababa "
                         "gogo a 9awad? Warn 2 3andek, wahda akhra w rolat ghadi ymchiw.")
+                    cfg.setdefault("warn2_last_tag", {})[str(uid)] = time.time()
+                    bot.persist()
         except Exception:
             pass
-        await _a.sleep(86400)  # adam 2026-12-21: hourly = spam, once a day
+        await _a.sleep(3600)  # check hourly, tag at most once a day each
 
 
 _warn2_loop_started = False
