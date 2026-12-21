@@ -1086,7 +1086,7 @@ async def _warn2_reminder_loop(bot):
                         "gogo a 9awad? Warn 2 3andek, wahda akhra w rolat ghadi ymchiw.")
         except Exception:
             pass
-        await _a.sleep(3600)
+        await _a.sleep(86400)  # adam 2026-12-21: hourly = spam, once a day
 
 
 _warn2_loop_started = False
