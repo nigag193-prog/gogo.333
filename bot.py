@@ -868,6 +868,16 @@ class ServerBot(discord.Client):
     async def on_message(self, message):
         if message.author.bot or not message.guild:
             return
+        # adam 2026-12-21: info channels - any member message deleted instantly
+        _info = ("live-kick-twitch","free-games","currency","weather","welcome",
+                 "promo-games","updates","rules","get-rol")
+        if (message.author.id != message.guild.owner_id
+                and any(k in (message.channel.name or "").casefold() for k in _info)):
+            try:
+                await message.delete()
+            except Exception:
+                pass
+            return
         if await rolesys.apology_check(self, message):
             return
         if await rolesys.roles_request_check(self, message):
