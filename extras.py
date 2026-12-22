@@ -1,6 +1,7 @@
 """Extra modules: LFG teams, clip starboard, coins + shop, anti-nuke, lockdown."""
 import asyncio
 import random
+import re
 import time
 
 import discord
@@ -23,6 +24,17 @@ def init_tables(conn):
 def conf(bot, guild, key):
     return bot.gcfg(guild).get(key) or {}
 
+
+
+_SHOP_DANGEROUS = ("administrator","manage_guild","manage_roles","manage_channels","manage_messages","manage_webhooks","manage_threads","kick_members","ban_members","moderate_members","mention_everyone","view_audit_log","move_members")
+def _shop_role_blocked(role):
+    plain = re.sub(r"[^\w ]", "", role.name).strip().lower()
+    if (role.is_default() or role.managed or role.name == "⭐ HR XP"
+            or re.match(r"⭐\s*Level\s*\d+", role.name)
+            or re.match(r"⚠️\s*Warn\s*\d*", role.name) or role.name == "👻 Ghost"
+            or "owner" in plain.split() or "founder" in plain.split()):
+        return True
+    return any(getattr(role.permissions, x, False) for x in _SHOP_DANGEROUS)
 
 def _row(conn, guild, user):
     r = conn.execute("SELECT balance, last_msg, last_daily FROM coins WHERE guild=? AND user=?",
@@ -414,6 +426,9 @@ def register(bot):
             await interaction.response.send_message("That item does not exist. Use `/shop`.", ephemeral=True)
             return
         role = interaction.guild.get_role(it["role_id"])
+        if role is not None and _shop_role_blocked(role):
+            await interaction.response.send_message("Had role ma kay-tba3ch.", ephemeral=True)
+            return
         member = interaction.user
         if role is None:
             await interaction.response.send_message("That role no longer exists.", ephemeral=True)
