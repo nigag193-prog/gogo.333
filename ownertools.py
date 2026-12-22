@@ -326,6 +326,41 @@ def register(bot):
 
     bot.on_member_update = _member_update_with_owner_perms_guard
 
+
+    @tree.command(name="zidchannel", description="Owner: zid channel chat/voice, category w roles li ychofoha")
+    @app_commands.guild_only()
+    @app_commands.describe(name="Smiyat channel", type="chat wala voice",
+                           category="Category (khalliha khawya ila bghiti bla category)",
+                           role="Role wahd li y9dar ychofha (khawi = kolchi ychofha)",
+                           role2="Role tani (optional)")
+    @app_commands.choices(type=[app_commands.Choice(name="chat", value="text"),
+                                app_commands.Choice(name="voice", value="voice")])
+    async def zidchannel(interaction: discord.Interaction, name: str,
+                         type: app_commands.Choice[str],
+                         category: discord.CategoryChannel = None,
+                         role: discord.Role = None, role2: discord.Role = None):
+        if not _is_owner(interaction.guild, interaction.user):
+            await interaction.response.send_message(DENIED, ephemeral=True); return
+        guild = interaction.guild
+        overwrites = {}
+        roles = [r for r in (role, role2) if r]
+        if roles:
+            overwrites[guild.default_role] = discord.PermissionOverwrite(view_channel=False)
+            for r in roles:
+                overwrites[r] = discord.PermissionOverwrite(view_channel=True, send_messages=True, connect=True)
+            if guild.me:
+                overwrites[guild.me] = discord.PermissionOverwrite(view_channel=True, send_messages=True, connect=True, manage_channels=True)
+        try:
+            if type.value == "voice":
+                ch = await guild.create_voice_channel(name, category=category, overwrites=overwrites, reason="zidchannel")
+            else:
+                ch = await guild.create_text_channel(name, category=category, overwrites=overwrites, reason="zidchannel")
+        except discord.HTTPException as e:
+            await interaction.response.send_message(f"❌ Ma 9dartch: {e}", ephemeral=True); return
+        who = ", ".join(r.mention for r in roles) if roles else "kolchi"
+        await interaction.response.send_message(
+            f"✅ Zadt {ch.mention} ({type.name})" + (f" f **{category.name}**" if category else "") + f" — kay-chofoha: {who}", ephemeral=True)
+
     @tree.command(name="removeallroles",
                   description="Owner only: remove every role from everyone (Owner/Founder keep theirs)")
     @app_commands.guild_only()
