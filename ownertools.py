@@ -347,14 +347,18 @@ def register(bot):
         if roles:
             overwrites[guild.default_role] = discord.PermissionOverwrite(view_channel=False)
             for r in roles:
-                overwrites[r] = discord.PermissionOverwrite(view_channel=True, send_messages=True, connect=True)
+                overwrites[r] = discord.PermissionOverwrite(
+                    view_channel=True, send_messages=True, read_message_history=True,
+                    connect=True, speak=True)
             if guild.me:
                 overwrites[guild.me] = discord.PermissionOverwrite(view_channel=True, send_messages=True, connect=True, manage_channels=True)
         try:
+            # overwrites=None (no roles picked) keeps the category's own
+            # permissions instead of forcing a public channel inside it.
             if type.value == "voice":
-                ch = await guild.create_voice_channel(name, category=category, overwrites=overwrites, reason="zidchannel")
+                ch = await guild.create_voice_channel(name, category=category, overwrites=overwrites or None, reason="zidchannel")
             else:
-                ch = await guild.create_text_channel(name, category=category, overwrites=overwrites, reason="zidchannel")
+                ch = await guild.create_text_channel(name, category=category, overwrites=overwrites or None, reason="zidchannel")
         except discord.HTTPException as e:
             await interaction.response.send_message(f"❌ Ma 9dartch: {e}", ephemeral=True); return
         who = ", ".join(r.mention for r in roles) if roles else "kolchi"

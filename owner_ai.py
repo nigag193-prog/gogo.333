@@ -134,7 +134,7 @@ Actions (max 5), each one of:
  {{"type":"voice_troll","name":"<member name as the owner wrote it>","user_id":"<id copied from VOICE>","times":5,"sounds":2}}
  {{"type":"dm_screenshot","user_id":"<optional member id>","count":1}}
  {{"type":"show_dms","user_id":"<optional member id>","count":5}}      (the owner wants to SEE the private messages you sent)
- {{"type":"create_channel","name":"..","kind":"text|voice","category":"<exact category name or null>"}}
+ {{"type":"create_channel","name":"..","kind":"text|voice","category":"<exact category name or null>","roles":["<exact role names that may see it; empty = everyone>"]}}
  {{"type":"delete_channel","channel":"<channel id>"}}
  {{"type":"voice_join","channel":"<voice channel id, or null for the owner's current voice channel>"}}
  {{"type":"voice_leave"}}
@@ -162,6 +162,10 @@ Rules:
   REPLIED_TO / RECENT_CHAT. If you are not sure who, set is_command true, actions [] and ask in "reply".
 - If the owner replied to a message, "him/her/hada/hadak" means the REPLIED_TO author.
 - Use only channels, roles and categories that are listed below.
+- create_channel: "zid channel smiha X, dirha f category Y, ghir roles A w B li ychofoha" = ONE
+  create_channel with name X, kind text (voice if he says voice/vocal), category Y and roles [A, B]
+  copied EXACTLY from the roles list. Never drop the roles he named: without them the channel would
+  be public, the opposite of what he asked. No roles named = roles [] (everyone sees it).
 - restore_roles: "raj3lo rolat li kano 3ando" = restore_roles (GOGO keeps a record of removed roles).
 - keep_only_roles: "hayid hada ga3 rolat khali lih gha member w legend" = keep_only_roles with exactly those kept roles. Never turn it into add_roles.
 - soundboard_all: "dkhal 3andi lvoice w tla9 ga3 soundboard d server" = join OWNER voice, play ALL server soundboard. NEVER turn it into voice_troll/move.
@@ -273,6 +277,25 @@ def find_role(guild, name):
     keys = {_role_key(r.name): r for r in guild.roles if _role_key(r.name)}
     close = difflib.get_close_matches(key, list(keys), n=1, cutoff=0.6)
     return None, keys[close[0]] if close else None
+
+
+def _channel_overwrites(guild, roles):
+    """Permission overwrites for a new channel only `roles` may see.
+    None when no roles were picked, so the channel keeps its category's
+    own permissions instead of being forced public inside it."""
+    roles = [r for r in (roles or []) if r and not r.is_default()]
+    if not roles:
+        return None
+    overwrites = {guild.default_role: discord.PermissionOverwrite(view_channel=False)}
+    for r in roles:
+        overwrites[r] = discord.PermissionOverwrite(
+            view_channel=True, send_messages=True, read_message_history=True,
+            connect=True, speak=True)
+    if guild.me:
+        overwrites[guild.me] = discord.PermissionOverwrite(
+            view_channel=True, send_messages=True, connect=True,
+            manage_channels=True)
+    return overwrites
 
 
 def _match_voice_member(members, name, user_id=None):
@@ -1145,15 +1168,42 @@ async def build_steps(bot, message, data, known):
             name = re.sub(r"\s+", "-", str(a.get("name") or "").strip())[:90]
             if not name:
                 errors.append("The new channel needs a name."); continue
-            cat = discord.utils.get(g.categories, name=a.get("category")) if a.get("category") else None
+            cat = None
+            if a.get("category"):
+                cat = discord.utils.get(g.categories, name=a.get("category"))
+                if cat is None:  # AI sometimes drops the emoji/decoration
+                    want = str(a.get("category")).casefold()
+                    hits = [c for c in g.categories if want in c.name.casefold()]
+                    cat = hits[0] if len(hits) == 1 else None
+                if cat is None:
+                    errors.append(f"Ma l9itch category \"{a.get('category')}\"."); continue
             kind = "voice" if a.get("kind") == "voice" else "text"
+            # Roles adam named must ALL resolve, or nothing is created: a
+            # channel he wanted private must never come out public because
+            # one role name was mistyped (2026-12-22).
+            roles, bad = [], None
+            for rname in (a.get("roles") or []):
+                role, suggestion = find_role(g, rname)
+                if role is None:
+                    bad = (rname, suggestion); break
+                if role not in roles:
+                    roles.append(role)
+            if bad:
+                hint = f" Wach 9sadti \"{bad[1].name}\"?" if bad[1] else ""
+                errors.append(f"Ma l9itch role \"{bad[0]}\", ma zadttch channel.{hint}")
+                continue
+            overwrites = _channel_overwrites(g, roles)
 
-            async def run(name=name, cat=cat, kind=kind):
-                ch = await (g.create_voice_channel(name, category=cat, reason="owner via GOGO") if kind == "voice"
-                            else g.create_text_channel(name, category=cat, reason="owner via GOGO"))
+            async def run(name=name, cat=cat, kind=kind, overwrites=overwrites):
+                ch = await (g.create_voice_channel(name, category=cat, overwrites=overwrites, reason="owner via GOGO") if kind == "voice"
+                            else g.create_text_channel(name, category=cat, overwrites=overwrites, reason="owner via GOGO"))
                 add_undo(f"delete the new channel #{ch.name}", lambda: ch.delete(reason="undo"))
                 return f"✅ Created {ch.mention}"
-            steps.append({"desc": f"create {kind} channel {name}", "confirm": False, "run": run})
+            who = ", ".join(r.name for r in roles) if roles else "kolchi"
+            steps.append({"desc": f"create {kind} channel {name}"
+                                  + (f" f category {cat.name}" if cat else "")
+                                  + f" — kay-chofoha ghir: {who}",
+                          "confirm": False, "run": run})
         elif t == "delete_channel":
             ch = chan_of(a.get("channel"), (discord.TextChannel, discord.VoiceChannel))
             if ch is None:
