@@ -12,7 +12,7 @@ os.makedirs(APP_DIR, exist_ok=True)
 
 
 def level_for(xp):
-    return int((xp / 100) ** 0.5)
+    return int((xp / 250) ** 0.5)
 
 
 class DB:
