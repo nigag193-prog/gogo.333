@@ -355,7 +355,12 @@ async def _classify_insult(bot, message):
         "(he is insulting you), 'galk ...', or repeating what someone "
         "else said targets 'none' for the speaker. An insult aimed at a "
         "named/mentioned normal member targets 'member' even in the "
-        "ask-GOGO channel. "
+        "ask-GOGO channel. Vulgar JOKE about a third person, named or "
+        "not ('had bziga chno khaso', 'had sahbi zamel chno khaso', "
+        "'khaso li yhwih') is banter between friends: target "
+        "'member' or 'none', never 'bot', unless the insult is "
+        "clearly aimed at GOGO/owner/server/staff ('nta zamel', "
+        "'zamel agogo'). "
         'Reply ONLY JSON: {"insult": true/false, "target": "..."}')
     def _who(m):
         if m is None:
@@ -588,6 +593,35 @@ def _is_reporting_insult(content):
     return not _looks_like_strong_insult(content)
 
 
+def _is_third_person_banter(content):
+    """adam 2026-12-22 banter: vulgar joke ABOUT someone else ('had
+    bziga chno khaso', 'had sahbi zamel chno khaso', 'khaso li
+    yhwih') is tfah GOGO answers in kind, not an insult aimed at
+    GOGO - the speaker must not earn a forced warn for it. Direct
+    address still warns: 'nta zamel', 'zamel agogo', 'w dak zaml
+    gogo', anything naming server/owner."""
+    s = (content or "").casefold()
+    words = re.findall(r"[\w\u0600-\u06ff']+", s)
+    if not words:
+        return False
+    if any(w in ("nta", "nti", "server", "serveur", "owner", "admin",
+                 "mod", "mods", "lmod", "staff", "hermanos")
+           for w in words):
+        return False
+    # insult stuck to gogo/agogo = aimed at GOGO, however framed
+    strong = INSULT_WORDS - WEAK_INSULT_WORDS
+    for i, w in enumerate(words):
+        if w in ("gogo", "agogo"):
+            near = words[max(0, i - 1):i] + words[i + 1:i + 2]
+            if any(n in strong for n in near):
+                return False
+    if re.search(r"\bkhaso\w*\s+li\b", s):
+        return True
+    return any(w in ("had", "hadak", "hadik", "dak", "dik", "sahbi",
+                     "sahbek", "howa", "hiya", "khaso", "khasou",
+                     "khasha") for w in words)
+
+
 async def anti_insult(bot, message):
     """GOGO guards the server (adam 2026-12-14): AI-classified insults
     against the server/owner/bot/staff earn a warn; member-vs-member is
@@ -619,6 +653,15 @@ async def anti_insult(bot, message):
             return False
     elif not _might_be_server_insult(message):
         return False
+    # Banter about a third person never warns and never waits on the
+    # classifier (adam 2026-12-22) - unless it mentions GOGO/owner/
+    # staff, who stay protected.
+    if _is_third_person_banter(message.content or "") and not any(
+            m is not None and (m.id in (guild.owner_id, guild.me.id)
+                               or _is_owner_founder(
+                                   guild, guild.get_member(m.id) or m))
+            for m in (message.mentions or [])):
+        return False
     # Deterministic: famous saban aimed at GOGO in his channel = bot
     # target, no AI vote (adam 2026-12-16: "w dak zaml gogo" got no
     # warn). Weak/ambiguous words (kelb, hmar, khra...) go to the AI
@@ -639,7 +682,8 @@ async def anti_insult(bot, message):
         _reporting = bool(re.search(
             r"(taysab\w*|kaysab\w*|gal\s+lik|galk|rah\s+gal)",
             (message.content or "").casefold()))
-        if not _member_target and not _reporting:
+        if (not _member_target and not _reporting
+                and not _is_third_person_banter(message.content or "")):
             forced = "bot"
     lock = _warn_locks.setdefault((guild.id, member.id), asyncio.Lock())
     async with lock:
