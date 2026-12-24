@@ -865,6 +865,18 @@ class ServerBot(discord.Client):
                              f"Role **{role.name}** was deleted.", 0xE74C3C,
                              [("Role", role.name), ("By", by)], ping_staff=True)
 
+
+    async def on_thread_create(self, thread):
+        # adam 2026-12-24: no threads in info/verify channels
+        _info = ("live-kick-twitch","free-games","currency","weather","welcome","promo-games","updates","rules","get-rol","verify")
+        parent = getattr(thread, "parent", None)
+        if parent and any(k in (parent.name or "").casefold() for k in _info):
+            if thread.owner_id != thread.guild.owner_id:
+                try:
+                    await thread.delete(reason="info channel thread")
+                except Exception as e:
+                    self.log(f"[info-channel] could not delete thread: {e}")
+
     async def on_message(self, message):
         if message.author.bot or not message.guild:
             return
@@ -873,7 +885,7 @@ class ServerBot(discord.Client):
         # parent does not stop thread messages (separate permission), and the
         # thread's own name would not match, so check the parent name as well.
         _info = ("live-kick-twitch","free-games","currency","weather","welcome",
-                 "promo-games","updates","rules","get-rol")
+                 "promo-games","updates","rules","get-rol","verify")
         _names = [(message.channel.name or "").casefold()]
         _parent = getattr(message.channel, "parent", None)
         if _parent is not None:
