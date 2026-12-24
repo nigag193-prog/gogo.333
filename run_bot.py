@@ -724,7 +724,8 @@ def main():
                            ("servermemory", "Server memories + mediator: /memories, /memory-add"),
                            ("design3d", "3D design: animated dashboard/podium, /banner"),
                            ("adhkar", "/adhkar setup #channel (adhan + adhkar + Quran)"),
-                           ("voiceprank", "adam voice: welcome / mute prank / group")):
+                           ("voiceprank", "adam voice: welcome / mute prank / group"),
+                           ("doors", "/ghadab, Bab lWirata w Ghadab GOGO")):
         try:
             __import__(mod_name).register(bot)
             print(f"[{mod_name}] ready: {hint}")

@@ -9,6 +9,8 @@ import datetime
 import discord
 from discord import app_commands
 
+import doors
+
 WARN_ROLE_NAMES = ["⚠️ Warn 1", "⚠️ Warn 2", "⚠️ Warn 3"]
 MAX_GIVE_ROLE = "🌟 [HR] Legend"
 LEGEND_OK = {"mention_everyone", "move_members"}
@@ -405,6 +407,7 @@ async def _classify_insult(bot, message):
             return data["target"]
     except Exception as e:
         bot.log(f"[warn] insult classify failed: {e}")
+        return "unknown"
     return "none"
 
 
@@ -479,7 +482,7 @@ async def apology_check(bot, message):
     try:
         cfg2 = bot.config.setdefault(str(guild.id), {}).setdefault("ownertools", {})
         insults = cfg2.get("insults", {}).get(str(member.id), [])
-        need = max(1, len(insults))
+        need = max(1, len(insults)) * doors.apology_multiplier(bot, guild)
         prog = cfg2.setdefault("apology_progress", {})
         done = int(prog.get(str(member.id), 0)) + 1
         if done < need:
@@ -635,6 +638,158 @@ def _is_third_person_banter(content):
                for w in flat)
 
 
+# --- Bab GOGO kaytlab smah (adam 2026-12-24) ---
+_APPEAL_RE = re.compile(
+    r"(gogo\s+ghlat\w*|ghlatti\s+(a\s+)?gogo|warn\s+(ghalat|ghlat|ma\s+tastahal\w*)|"
+    r"ma\s+sabit\w*|ma\s+sabt\w*|ana\s+ma\s+galt\s+wal\w*|ma\s+galt\s+wal\w*|"
+    r"ma\s+9olt\s+wal\w*|warn\s+dyali\s+ghalat|"
+    r"غوغو\s+غلطتي|غلطتي\s+يا\s+غوغو|ما\s+سبيتش|ما\s+قلت\s+والو|الوارن\s+غلط)")
+_APPEAL_COOLDOWN = 3600
+
+
+def _is_warn_appeal(content):
+    s = re.sub(r"(.)\1{2,}", r"\1\1", (content or "").casefold())
+    return bool(_APPEAL_RE.search(s))
+
+
+class _RecheckMessage:
+    """Recorded insult dressed as a message for _classify_insult."""
+    def __init__(self, message, content):
+        self.guild = message.guild
+        self.author = message.author
+        self.channel = message.channel
+        self.content = content
+        self.mentions = []
+        self.reference = None
+
+
+async def _recheck_last_insult(bot, message, last):
+    """Target of the recorded insult, rejudged. Deterministic guards
+    first so a real direct insult is never cleared by an AI outage,
+    and third person banter or reporting is never kept as a warn."""
+    if _is_third_person_banter(last) or _is_reporting_insult(last):
+        return "member"
+    s = (last or "").casefold()
+    words = re.findall(r"[\w\u0600-\u06ff']+", s)
+    flat = [re.sub(r"(.)\1+", r"\1", w) for w in words]
+    strong = {re.sub(r"(.)\1+", r"\1", w)
+              for w in INSULT_WORDS - WEAK_INSULT_WORDS}
+    if _looks_like_strong_insult(last):
+        if any(w in ("owner", "المالك") for w in flat):
+            return "owner"
+        if any(w in SERVER_WORDS or w == "hermanos" for w in flat):
+            return "server"
+        if any(w in ("nta", "nti", "نتا", "نتي") for w in flat):
+            return "bot"
+        for i, w in enumerate(flat):
+            if w in ("gogo", "agogo", "غوغو", "اغوغو"):
+                near = flat[max(0, i - 2):i] + flat[i + 1:i + 3]
+                if any(n in strong or n in ("rah", "راه") for n in near):
+                    return "bot"
+    return await _classify_insult(bot, _RecheckMessage(message, last))
+
+
+async def warn_appeal_check(bot, message, guild, member):
+    """Member says GOGO ghlatti: recheck his last recorded insult.
+    Not a real insult to bot owner server staff: GOGO apologises in
+    public, removes one warn and pays 200 coins. Real: roast, warn
+    stays. Once per warn plus a cooldown, so it cannot be farmed."""
+    import random as _rnd
+    cfg = bot.config.setdefault(str(guild.id), {}).setdefault("ownertools", {})
+    now = time.time()
+    last_try = float(cfg.get("appeal_last", {}).get(str(member.id), 0) or 0)
+    if now - last_try < _APPEAL_COOLDOWN:
+        await message.channel.send(
+            f"🤖 {member.mention} sbar chwiya, yallah raja3t lik lwarn "
+            "dyalek. Ma ghadi nb9a nraja3 kol mara a sahbi.")
+        return True
+    row = bot.db.conn.execute(
+        "SELECT id FROM warns WHERE guild=? AND user=? ORDER BY id DESC LIMIT 1",
+        (guild.id, member.id)).fetchone()
+    insults = cfg.get("insults", {}).get(str(member.id), [])
+    if not row or not insults:
+        cfg.setdefault("appeal_last", {})[str(member.id)] = now
+        bot.persist()
+        await message.channel.send(
+            f"🤖 {member.mention} ma 3andek hta warn msajjal 3andi bach "
+            "nraja3o. Ila khditi warn w ghlatt, goulha liya dik sa3a.")
+        return True
+    warn_id = int(row[0])
+    done = cfg.setdefault("appeal_done", {}).setdefault(str(member.id), [])
+    if warn_id in done:
+        await message.channel.send(_rnd.choice([
+            f"🤖 {member.mention} had lwarn raja3to lik deja w l9ito sahih. "
+            "Ma ghadi ytbadal ghir hit 3awdti goltiha a zamel.",
+            f"🤖 {member.mention} sf a sahbi, had lwarn tfassal fih. "
+            "B9a ghir tjam3 kark w tskt.",
+        ]))
+        return True
+    cfg.setdefault("appeal_last", {})[str(member.id)] = now
+    bot.persist()
+    last = str(insults[-1])
+    target = await _recheck_last_insult(bot, message, last)
+    if target == "unknown":
+        # AI down: neither clear nor consume the appeal, try later.
+        cfg.get("appeal_last", {}).pop(str(member.id), None)
+        bot.persist()
+        await message.channel.send(
+            f"🤖 {member.mention} rasi 3ya daba w ma 9dartch nraja3 "
+            "lwarn dyalek mzyan. 3awd golha liya men ba3d chwiya.")
+        return True
+    done.append(warn_id)
+    del done[:-10]
+    if target in ("bot", "owner", "server", "staff"):
+        bot.persist()
+        await message.channel.send(_rnd.choice([
+            f"🤖 {member.mention} la a zamel, raja3t message dyalek w "
+            "sabiti b sah. Lwarn ghadi yb9a, w ma tlabch smah 3la haja "
+            "dartiha b yaddek.",
+            f"🤖 {member.mention} ghlatti nta machi ana. Sabiti w lwarn "
+            "sahih, jma3 kark w ma t3awdhach.",
+            f"🤖 {member.mention} chft ach golti w ba9i saban sahih. "
+            "Lwarn ma ghadi ythayadch a l9awad.",
+        ]))
+        return True
+    # GOGO was wrong: remove exactly this warn, pay compensation.
+    bot.db.conn.execute("DELETE FROM warns WHERE id=?", (warn_id,))
+    bot.db.conn.commit()
+    insults.pop()
+    count = _warn_count(bot, guild, member.id)
+    if count == 2:
+        cfg.setdefault("warn2_since", {})[str(member.id)] = now
+    elif count < 2:
+        cfg.get("warn2_since", {}).pop(str(member.id), None)
+    bot.persist()
+    try:
+        await _set_warn_role(guild, member, count)()
+    except Exception:
+        pass
+    coins = 0
+    try:
+        import extras
+        balance, _, _ = extras._row(bot.db.conn, guild.id, member.id)
+        extras._save(bot.db.conn, guild.id, member.id, balance=balance + 200)
+        coins = 200
+    except Exception as e:
+        bot.log(f"[warn] appeal coins failed for {member}: {e}")
+    pay = f" w khod **{coins}** 🪙 ta3wid men 3andi" if coins else ""
+    await message.channel.send(_rnd.choice([
+        f"🤖 {member.mention} smahli a sahbi, ana li ghlatt. Raja3t "
+        f"message dyalek w ma sabiti hta wahd, hayadt lik lwarn{pay}.",
+        f"🤖 {member.mention} ha9ek 3liya, lwarn kan ghalat w ana "
+        f"kan3taref bih 9oddam server kamel. Thayaad lwarn{pay}.",
+        f"🤖 {member.mention} ghlatt f ha9ek w ma ghadi nkhabbiha. "
+        f"Smahli, lwarn thayaad{pay}.",
+    ]))
+    try:
+        await bot.event_log(guild, "mod", "🤖 GOGO tlab smah",
+                            f"{member.mention} warn ghalat thayaad, "
+                            f"ba9i {count}/3", 0x2ECC71)
+    except Exception:
+        pass
+    return True
+
+
 async def anti_insult(bot, message):
     """GOGO guards the server (adam 2026-12-14): AI-classified insults
     against the server/owner/bot/staff earn a warn; member-vs-member is
@@ -654,6 +809,10 @@ async def anti_insult(bot, message):
         pass
     in_ask = (message.channel.id == acfg.get("channel_id")
               or "ask-gogo" in getattr(message.channel, "name", ""))
+    if in_ask and _is_warn_appeal(message.content or ""):
+        lock = _warn_locks.setdefault((guild.id, member.id), asyncio.Lock())
+        async with lock:
+            return await warn_appeal_check(bot, message, guild, member)
     if in_ask:
         # adam 2026-12-17: general way, not word by word - in ask-gogo
         # every REAL message goes to the AI classifier, which understands
@@ -705,8 +864,8 @@ async def anti_insult(bot, message):
 
 async def _anti_insult_locked(bot, message, guild, member, forced=None):
     target = forced or await _classify_insult(bot, message)
-    if target in ("none", "member"):
-        return False                    # normal member banter: allowed
+    if target in ("none", "member", "unknown"):
+        return False                    # banter allowed; AI down = no warn
     # adam 2026-12-16: do NOT delete the insult message, even when it
     # insults Owner or server - warn/roast only, message stays.
     # Messages sent before the last strip (same burst) must not count
@@ -719,6 +878,7 @@ async def _anti_insult_locked(bot, message, guild, member, forced=None):
     if created is not None and created.timestamp() <= reset_at:
         return True
     bot.db.add_warn(guild.id, member.id, f"insulting the {target}")
+    doors.bump_anger(bot, guild)
     try:
         cfg = bot.config.setdefault(str(guild.id), {}).setdefault("ownertools", {})
         rec = cfg.setdefault("insults", {}).setdefault(str(member.id), [])
@@ -774,6 +934,7 @@ async def _anti_insult_locked(bot, message, guild, member, forced=None):
                 _warn_cycle_reset[(guild.id, member.id)] = time.time()
                 _set_cycle(bot, guild, member.id, 0)
                 await message.channel.send(text)
+                await doors.wirata(bot, guild, member, message.channel, "ban")
                 await bot.event_log(guild, "mod", "🔨 Ban (warn cycle)",
                                     f"{member.mention} — insulting the {target}",
                                     0xE74C3C)
@@ -791,6 +952,7 @@ async def _anti_insult_locked(bot, message, guild, member, forced=None):
             _reset_warns(bot, guild, member.id)
             _warn_cycle_reset[(guild.id, member.id)] = time.time()
             _set_cycle(bot, guild, member.id, 1)
+            await doors.wirata(bot, guild, member, message.channel, "strip")
         except discord.HTTPException as e:
             # Warns stay at 3 so the next insult retries the punishment
             # instead of the cycle silently resetting for free.
@@ -1136,7 +1298,7 @@ async def _warn2_reminder_loop(bot):
                         cfg.setdefault("warn2_since", {})[str(uid)] = time.time()
                         bot.persist()
                         continue
-                    if time.time() - float(since) < 86400:
+                    if time.time() - float(since) < doors.warn2_delay(bot, guild):
                         continue
                     # adam 2026-12-21: once a day PER MEMBER, remembered
                     # across restarts - a restart must not tag him again.
