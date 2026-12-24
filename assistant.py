@@ -20,6 +20,7 @@ GEMINI_URL = ("https://generativelanguage.googleapis.com/v1beta/models/"
 
 SYSTEM_TMPL = """You are "GOGO", the official assistant of the Discord server "{server}".
 Rules:
+- NEVER use hyphen - in reply (adam 2026-12-24): write lowner nzml mka, not l-owner n-zml.
 - ALWAYS reply in Moroccan Darija in Latin letters (bhal hakda), NEVER Arabic script, whatever language the user writes in (adam 2026-12-16).
 - Base your answers on the server info below (channels, roles, rules). If the answer is
   not there, say honestly that you don't know and point to the support/ticket channel.
@@ -432,9 +433,9 @@ def _parse_reply(raw):
     txt = re.sub(r"^```(?:json)?|```$", "", txt, flags=re.I).strip()
     try:
         data = json.loads(txt)
-        return str(data.get("reply") or "").strip() or None, data.get("give_role")
+        return re.sub(r"(?<=\w)-(?=\w)", "", str(data.get("reply") or "")).strip() or None, data.get("give_role")
     except (ValueError, AttributeError):
-        return raw.strip(), None
+        return re.sub(r"(?<=\w)-(?=\w)", "", raw).strip(), None
 
 
 async def _grant(bot, message, giveable, role_name):
@@ -561,7 +562,7 @@ async def on_message(bot, message):
                         if a2:
                             answer, give_name = a2, g2 or give_name
                 if not answer:
-                    answer = "Sbar a sahbi, rasi 3ya daba, 3awd golha liya w ghadi n-jawbek m9ad."
+                    answer = "Sbar a sahbi, rasi 3ya daba, 3awd golha liya w ghadi njawbek m9ad."
             note = await _grant(bot, message, giveable, give_name)
         answer = _with_catch(answer)
         if note:

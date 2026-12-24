@@ -604,22 +604,35 @@ def _is_third_person_banter(content):
     words = re.findall(r"[\w\u0600-\u06ff']+", s)
     if not words:
         return False
+    # Darija kamla, ay ktaba: Latin, Arabic script, stretched letters
+    # ('haaad sahbiii', 'هاد صاحبي') all read the same.
+    flat = [re.sub(r"(.)\1+", r"\1", w) for w in words]
     if any(w in ("nta", "nti", "server", "serveur", "owner", "admin",
-                 "mod", "mods", "lmod", "staff", "hermanos")
-           for w in words):
+                 "mod", "mods", "lmod", "staf", "hermanos",
+                 "نتا", "نتي", "سيرفر", "السيرفر", "ادمين", "ستاف")
+           for w in flat):
         return False
-    # insult stuck to gogo/agogo = aimed at GOGO, however framed
-    strong = INSULT_WORDS - WEAK_INSULT_WORDS
-    for i, w in enumerate(words):
-        if w in ("gogo", "agogo"):
-            near = words[max(0, i - 1):i] + words[i + 1:i + 2]
-            if any(n in strong for n in near):
+    # insult stuck to gogo/agogo = aimed at GOGO, however framed,
+    # incl. predicate form 'gogo rah zamel' / 'غوغو راه زامل'
+    strong = {re.sub(r"(.)\1+", r"\1", w)
+              for w in INSULT_WORDS - WEAK_INSULT_WORDS}
+    for i, w in enumerate(flat):
+        if w in ("gogo", "agogo", "غوغو", "اغوغو"):
+            before = flat[max(0, i - 1):i]
+            after = flat[i + 1:i + 2]
+            if (i + 2 < len(flat)
+                    and flat[i + 1] in ("rah", "ra", "howa", "huwa",
+                                        "hiya", "راه", "هو", "هي")):
+                after = after + flat[i + 2:i + 3]
+            if any(n in strong for n in before + after):
                 return False
-    if re.search(r"\bkhaso\w*\s+li\b", s):
+    if re.search(r"\bkhaso\w*\s+li\b", s) or "خاصو لي" in s:
         return True
     return any(w in ("had", "hadak", "hadik", "dak", "dik", "sahbi",
                      "sahbek", "howa", "hiya", "khaso", "khasou",
-                     "khasha") for w in words)
+                     "khasha", "هاد", "هاداك", "هاديك", "داك", "ديك",
+                     "صاحبي", "صاحبك", "هو", "هي", "خاصو", "خاصها")
+               for w in flat)
 
 
 async def anti_insult(bot, message):
