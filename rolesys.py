@@ -860,6 +860,102 @@ async def anti_insult(bot, message):
         return await _anti_insult_locked(bot, message, guild, member, forced)
 
 
+async def give_warn(bot, guild, member, channel, reason="by the server owner via GOGO"):
+    """One warn through the FULL cycle (adam 2026-12-24: owner says
+    'warn @x' = warn nichan, no plan). Same punishment as insult warns:
+    Warn 1/2 role, Warn 3 strips to Member + 'smahli ababa gogo',
+    3 more while Member-only = ban. Returns (count, outcome) where
+    outcome is 'warn' | 'strip' | 'ban' | 'failed'."""
+    lock = _warn_locks.setdefault((guild.id, member.id), asyncio.Lock())
+    async with lock:
+        stripped_before, _reset_at = _cycle_state(bot, guild, member.id)
+        bot.db.add_warn(guild.id, member.id, reason)
+        try:
+            doors.bump_anger(bot, guild)
+        except Exception:
+            pass
+        count = _warn_count(bot, guild, member.id)
+        try:
+            cfg = bot.config.setdefault(str(guild.id), {}).setdefault("ownertools", {})
+            if count == 2:
+                cfg.setdefault("warn2_since", {})[str(member.id)] = time.time()
+            elif count >= 3:
+                cfg.get("warn2_since", {}).pop(str(member.id), None)
+            bot.persist()
+        except Exception:
+            pass
+        if count < 3:
+            try:
+                await _set_warn_role(guild, member, count)()
+            except Exception:
+                pass
+            try:
+                await bot.event_log(guild, "mod", f"⚠️ Warning {count}/3",
+                                    f"{member.mention} — {reason}", 0xE67E22)
+            except Exception:
+                pass
+            return count, "warn"
+        member_role = _member_role(guild)
+        others = [r for r in member.roles
+                  if not r.is_default() and not r.managed
+                  and r.name not in WARN_ROLE_NAMES
+                  and r != member_role and r < guild.me.top_role]
+        counting = [r for r in others if not _is_auto_role(r)]
+        try:
+            warn_roles = [r for r in member.roles if r.name in WARN_ROLE_NAMES]
+            _mark_own_warn(guild.id, member.id, [r.id for r in warn_roles])
+            if warn_roles:
+                await member.remove_roles(*warn_roles, reason="warn cycle reset")
+            if not counting and stripped_before:
+                await member.ban(reason="3 warns again with only Member role",
+                                 delete_message_seconds=0)
+                _reset_warns(bot, guild, member.id)
+                _warn_cycle_reset[(guild.id, member.id)] = time.time()
+                _set_cycle(bot, guild, member.id, 0)
+                if channel is not None:
+                    await channel.send(
+                        f"🔨 {member.mention} tbana. Khda 3 warnat, thhaydo lih "
+                        "roles, w 3awd khda 3 warnat akhrin.")
+                    await doors.wirata(bot, guild, member, channel, "ban")
+                try:
+                    await bot.event_log(guild, "mod", "🔨 Ban (warn cycle)",
+                                        f"{member.mention} — {reason}", 0xE74C3C)
+                except Exception:
+                    pass
+                return 3, "ban"
+            if others:
+                try:
+                    cfg = bot.config.setdefault(str(guild.id), {}).setdefault("ownertools", {})
+                    cfg.setdefault("apology", {})[str(member.id)] = [r.id for r in others]
+                    bot.persist()
+                except Exception:
+                    pass
+                await member.remove_roles(*others, reason="Warn 3/3: roles stripped")
+            if member_role and member_role not in member.roles:
+                await member.add_roles(member_role, reason="Warn 3/3")
+            _reset_warns(bot, guild, member.id)
+            _warn_cycle_reset[(guild.id, member.id)] = time.time()
+            _set_cycle(bot, guild, member.id, 1)
+            if channel is not None:
+                await channel.send(
+                    f"⚠️ {member.mention} wsalti **3 warnat**, hayadt lik ga3 "
+                    "roles w b9at lik ghir **Member**. Warnat rj3o zero, walakin "
+                    "ila khditi 3 warnat akhrin ghadi **t-tbana** 🔨\n"
+                    "Ila bghiti n-raj3 lik rolat, goul b sah kima maktouba: "
+                    "**smahli ababa gogo**")
+                await doors.wirata(bot, guild, member, channel, "strip")
+            try:
+                await bot.event_log(guild, "mod", "⚠️ Warning 3/3 (strip)",
+                                    f"{member.mention} — {reason}", 0xE67E22)
+            except Exception:
+                pass
+            return 3, "strip"
+        except discord.HTTPException as e:
+            bot.log(f"[warn] strip/ban failed for {member}: {e} "
+                    "(is the GOGO role above his roles?)")
+            return count, "failed"
+
+
 async def _anti_insult_locked(bot, message, guild, member, forced=None):
     target = forced or await _classify_insult(bot, message)
     if target in ("none", "member", "unknown"):

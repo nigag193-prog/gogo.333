@@ -1758,28 +1758,124 @@ def confirm_view(guild, on_yes, timeout=120, yes_label="✅ Confirm", no_label="
     view = discord.ui.View(timeout=timeout)
     yes = discord.ui.Button(label=yes_label, style=discord.ButtonStyle.danger)
     no = discord.ui.Button(label=no_label, style=discord.ButtonStyle.secondary)
+    view.message = None          # callers set it after sending (for on_timeout)
+    done = {"v": False}
+
+    async def _ack(inter):
+        # adam 2026-12-24: ack FIRST, before any work, so Discord never
+        # shows the red "didn't respond in time" on a slow/late click.
+        try:
+            await inter.response.defer()
+            return True
+        except (discord.NotFound, discord.HTTPException):
+            return False
 
     async def yes_cb(inter):
-        if inter.user.id not in owner_ids(guild):
-            await inter.response.send_message("Only the server owner can press this.", ephemeral=True)
+        if not await _ack(inter):
             return
+        if inter.user.id not in owner_ids(guild):
+            await inter.followup.send("Only the server owner can press this.", ephemeral=True)
+            return
+        if done["v"]:
+            return
+        done["v"] = True
         view.stop()
-        await inter.response.edit_message(content="⏳ Working...", view=None)
+        try:
+            await inter.edit_original_response(content="⏳ Working...", view=None)
+        except (discord.NotFound, discord.HTTPException):
+            pass
         await inter.followup.send((await on_yes())[:1900], allowed_mentions=NO_PINGS)
 
     async def no_cb(inter):
-        if inter.user.id not in owner_ids(guild):
-            await inter.response.send_message("Only the server owner can press this.", ephemeral=True)
+        if not await _ack(inter):
             return
+        if inter.user.id not in owner_ids(guild):
+            await inter.followup.send("Only the server owner can press this.", ephemeral=True)
+            return
+        if done["v"]:
+            return
+        done["v"] = True
         view.stop()
         if on_no is not None:
             on_no()
-        await inter.response.edit_message(content="Cancelled.", view=None)
+        try:
+            await inter.edit_original_response(content="Cancelled.", view=None)
+        except (discord.NotFound, discord.HTTPException):
+            pass
 
+    async def _on_timeout():
+        # Expired buttons must not stay clickable (clicking one = red
+        # "didn't respond in time"). Disable + edit the plan message.
+        if done["v"]:
+            return
+        done["v"] = True
+        if on_no is not None:
+            try:
+                on_no()          # drop the pending plan too
+            except Exception:
+                pass
+        for item in view.children:
+            item.disabled = True
+        msg = getattr(view, "message", None)
+        if msg is not None:
+            try:
+                base = (msg.content or "").split("\n\n⏰")[0]
+                await msg.edit(content=(base + "\n\n⏰ Fat lwa9t, ma dart walou. "
+                                        "3awd goul liya chno bghiti.")[:1900],
+                               view=view)
+            except (discord.NotFound, discord.HTTPException):
+                pass
+
+    view.on_timeout = _on_timeout
     yes.callback, no.callback = yes_cb, no_cb
     view.add_item(yes)
     view.add_item(no)
     return view
+
+
+
+async def _direct_warn(bot, message, text):
+    """adam 2026-12-24: 'warn @x' / '3ti warn l @x' / 'warni @x' /
+    'dir warn l @x' = warn DIRECTLY, no plan, no 'wach hadchi?'."""
+    if not is_owner(message.guild, message.author):
+        return False
+    low = re.sub(r"<@!?\d+>", " ", text or "").casefold()
+    low = re.sub(r"\s+", " ", low).strip(" .,!?")
+    if re.search(r"\b(hayid|hayd|msah|remove|bla|ma\s+twarni|chhal|wach|3lach)\b", low):
+        return False
+    if not re.match(r"^(?:3ti\w*|a3ti\w*|dir|zid)?\s*(?:lih|l)?\s*"
+                    r"(?:warn|warni|تحذير|وارن)\b", low):
+        return False
+    g = message.guild
+    targets = [m for m in (message.mentions or [])
+               if m.id not in (bot.user.id, message.author.id)]
+    if not targets:
+        ref = getattr(getattr(message, "reference", None), "resolved", None)
+        author = getattr(ref, "author", None)
+        if author is not None and author.id != bot.user.id:
+            targets = [author]
+    if not targets:
+        await message.reply("Warn lmen a adam? Tagih wla reply 3lih.",
+                            allowed_mentions=NO_PINGS)
+        return True
+    import rolesys
+    out = []
+    for m in targets[:5]:
+        member = g.get_member(m.id) or m
+        if (getattr(member, "bot", False) or member.id == g.owner_id
+                or member.id in owner_ids(g)
+                or rolesys._is_owner_founder(g, member)):
+            out.append(f"Ma n9darch nwarni {member.mention}, hadak Owner/Founder.")
+            continue
+        n, outcome = await rolesys.give_warn(
+            bot, g, member, message.channel, "warn by owner via GOGO")
+        if outcome == "failed":
+            out.append(f"⚠️ {member.mention} Warn {min(n, 3)}/3, walakin strip/ban "
+                       "ma dazch, chof role dyal GOGO fou9 roles dyalo.")
+        else:
+            out.append(f"Sf, {member.mention} khda **Warn {min(n, 3)}/3** ✅")
+    await message.reply("\n".join(out)[:1900], allowed_mentions=NO_PINGS)
+    return True
 
 
 # ---------------------------------------------------------------- the owner's message
@@ -1788,6 +1884,8 @@ async def owner_command(bot, message, text, in_gogo):
     if time.time() - _last_cmd.get(g.id, 0) < 1:
         return False
     _last_cmd[g.id] = time.time()
+    if await _direct_warn(bot, message, text):
+        return True
     follow = _followup_role_data(bot, message, text)   # "wali haydhom lih"
     mass = None if follow else _mass_dm_content(text)  # code-detected: no AI can refuse it
     _ub = re.search(r"(?:hayid|hayd|hiyad|unban|deban|debanitih|raj3ou|raj3o)\b[^\n]*?\b(?:ban|lhada|lih)?\s*([A-Za-z0-9_.]{2,}|\d{17,20})?", text or "", re.I) if re.search(r"unban|deban|hayi?d\s+ban|ban\s+lhada", text or "", re.I) else None
@@ -1874,7 +1972,7 @@ async def owner_command(bot, message, text, in_gogo):
     # so /amr orders get it; chat orders fall back to the channel.
     plan_text = (f"Fhamt men message dyalek:\n{plan}\n\nWach hadchi li bghiti? "
                  f"Klik ✅ wla ❌, wla goul **ah**.\n{err_text}").strip()[:1900]
-    await message.reply(plan_text, view=view, allowed_mentions=NO_PINGS)
+    view.message = await message.reply(plan_text, view=view, allowed_mentions=NO_PINGS)
     return True
 
 
@@ -1911,9 +2009,8 @@ class _FakeMessage:
         kw.pop("delete_after", None)
         if self._first:
             self._first = False
-            await self._inter.edit_original_response(content=content, **kw)
-        else:
-            await self._inter.followup.send(content, ephemeral=True, **kw)
+            return await self._inter.edit_original_response(content=content, **kw)
+        return await self._inter.followup.send(content, ephemeral=True, **kw)
 
 
 def _save_role_record(bot, guild, member):
@@ -2155,9 +2252,10 @@ async def _escalate(bot, message):
             pass
         return
     owner = g.get_member(g.owner_id)
-    await message.channel.send(
+    _view = confirm_view(g, ban)
+    _view.message = await message.channel.send(
         f"🚨 {owner.mention if owner else 'Owner'}: {member.mention} insulted **{len(mine)} times**. Ban this member?",
-        view=confirm_view(g, ban), allowed_mentions=discord.AllowedMentions(users=True))
+        view=_view, allowed_mentions=discord.AllowedMentions(users=True))
 
 
 def install_insult_escalation(rolesys_module):
