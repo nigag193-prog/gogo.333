@@ -64,6 +64,18 @@ def bump_anger(bot, guild, amount=1, now=None):
     return value
 
 
+def cool_anger(bot, guild, amount=1):
+    """False warn removed on appeal: GOGO cools by the anger it added."""
+    cfg = _cfg(bot, guild)
+    value = max(0.0, anger(bot, guild) - amount)
+    cfg["value"] = value
+    try:
+        bot.persist()
+    except Exception:
+        pass
+    return value
+
+
 def is_high(bot, guild):
     return anger(bot, guild) >= HIGH
 

@@ -700,20 +700,17 @@ async def warn_appeal_check(bot, message, guild, member):
     last_try = float(cfg.get("appeal_last", {}).get(str(member.id), 0) or 0)
     if now - last_try < _APPEAL_COOLDOWN:
         await message.channel.send(
-            f"🤖 {member.mention} sbar chwiya, yallah raja3t lik lwarn "
-            "dyalek. Ma ghadi nb9a nraja3 kol mara a sahbi.")
+            f"🤖 {member.mention} sbar chwiya a sahbi, yallah chft "
+            "lwarn dyalek daba. 3awd golha liya men ba3d sa3a.")
         return True
     row = bot.db.conn.execute(
         "SELECT id FROM warns WHERE guild=? AND user=? ORDER BY id DESC LIMIT 1",
         (guild.id, member.id)).fetchone()
     insults = cfg.get("insults", {}).get(str(member.id), [])
     if not row or not insults:
-        cfg.setdefault("appeal_last", {})[str(member.id)] = now
-        bot.persist()
-        await message.channel.send(
-            f"🤖 {member.mention} ma 3andek hta warn msajjal 3andi bach "
-            "nraja3o. Ila khditi warn w ghlatt, goulha liya dik sa3a.")
-        return True
+        # No warn to recheck: normal chat ("ana ma galt walou") must
+        # not trigger an appeal reply or burn the cooldown.
+        return False
     warn_id = int(row[0])
     done = cfg.setdefault("appeal_done", {}).setdefault(str(member.id), [])
     if warn_id in done:
@@ -754,6 +751,7 @@ async def warn_appeal_check(bot, message, guild, member):
     bot.db.conn.execute("DELETE FROM warns WHERE id=?", (warn_id,))
     bot.db.conn.commit()
     insults.pop()
+    doors.cool_anger(bot, guild)
     count = _warn_count(bot, guild, member.id)
     if count == 2:
         cfg.setdefault("warn2_since", {})[str(member.id)] = now
