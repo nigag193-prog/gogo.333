@@ -298,7 +298,10 @@ async def comment(bot, guild, kind, member):
                           "Moroccan Darija (Latin script) reacting to the event, like a real "
                           "member would. Use their name. No quotes, no explanation.")
                 raw = await asyncio.to_thread(assistant._gemini, bot.ai_key, system, event)
-                text = (raw or "").strip().strip('"')[:300] or None
+                # adam 2026-12-25: Darija Latin only, no ...., mood emoji -
+                # same cleaner as Ask GOGO, AI comments must not bypass it.
+                text = assistant._clean_reply((raw or "").strip().strip('"'))[:300]
+                text = assistant._ensure_emoji(text, event) if text else None
             except Exception:
                 text = None
         if not text:

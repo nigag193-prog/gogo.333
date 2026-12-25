@@ -204,7 +204,10 @@ async def _ai_line(bot, system, prompt):
     try:
         import assistant
         raw = await asyncio.to_thread(assistant._gemini, bot.ai_key, system, prompt)
-        return (raw or "").strip().strip('"')[:400] or None
+        # adam 2026-12-25: Darija Latin only, no ...., mood emoji - same
+        # cleaner as Ask GOGO, AI lines here must not bypass it.
+        line = assistant._clean_reply((raw or "").strip().strip('"'))[:400]
+        return assistant._ensure_emoji(line, prompt) if line else None
     except Exception:
         return None
 
