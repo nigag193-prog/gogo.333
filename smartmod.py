@@ -32,7 +32,7 @@ _queue = collections.defaultdict(list)
 _reviews = collections.defaultdict(list)
 _appeal_last = {}
 
-SCAM = re.compile(r"(discord\.gg/|discord(?:app)?\.com/invite|free\s*nitro|nitro\s*gift|steam\s*gift|airdrop|"
+SCAM = re.compile(r"(free\s*nitro|nitro\s*gift|steam\s*gift|airdrop|"
                   r"crypto|bit\.ly|tinyurl|t\.me/|\.(?:exe|scr|bat)\b|claim\s+your|click\s+here)", re.I)
 URL = re.compile(r"https?://", re.I)
 EXTRA_HEAT = {"kill", "die", "rape", "nazi", "n9tlek", "nqtlk", "nhzak", "n9tel", "نقتلك", "اقتلك", "موت", "قتل"}
@@ -109,7 +109,7 @@ def suspicious(message, strikes=0):
     score = 0
     if SCAM.search(t):
         score += 3
-    if URL.search(t):
+    if URL.search(re.sub(r"(?:https?://)?(?:www\.)?(?:discord\.gg/|discord(?:app)?\.com/invite/)[\w-]+", "", t, flags=re.I)):
         joined = getattr(message.author, "joined_at", None)
         if joined and (datetime.datetime.now(datetime.timezone.utc) - joined).days < 7:
             score += 2

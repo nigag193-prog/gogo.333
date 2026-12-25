@@ -575,7 +575,9 @@ async def check_raid(bot, message):
     if age_days >= 7:
         return False
     text = message.content or ""
-    has_link = bool(re.search(r"https?://|discord\.gg/|www\.", text, re.I))
+    # Discord invite links follow adam warn/kick rule, not antiraid.
+    _no_invite = re.sub(r"(?:https?://)?(?:www\.)?(?:discord\.gg/|discord(?:app)?\.com/invite/)[\w-]+", "", text, flags=re.I)
+    has_link = bool(re.search(r"https?://|www\.", _no_invite, re.I))
     now = time.monotonic()
     hits = [h for h in _raid_hits.get((guild.id, author.id), []) if now - h < 10]
     hits.append(now)

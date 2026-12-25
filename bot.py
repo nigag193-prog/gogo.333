@@ -76,7 +76,7 @@ def _welcome_banner():
     return None
 
 
-INVITE_RE = re.compile(r"(discord\.gg|discord(app)?\.com/invite)/\w+", re.I)
+INVITE_RE = re.compile(r"(?:https?://)?(?:www\.)?(?:discord\.gg/|discord(?:app)?\.com/invite/)[\w-]+", re.I)
 LINK_RE = re.compile(r"https?://\S+", re.I)
 
 # ---------- XP / level roles ----------
@@ -216,6 +216,7 @@ class ServerBot(discord.Client):
         assistant.init_tables(self.db.conn)
         rolesys.init_tables(self.db.conn)
         asyncio.create_task(assistant.cleanup_loop(self))
+        asyncio.create_task(antispam_guard.pending_delete_loop(self))
         self.bg_task = asyncio.create_task(extras.background(self))
         for cfg in self.config.values():
             rp = cfg.get("role_panel")
@@ -811,6 +812,9 @@ class ServerBot(discord.Client):
             return
         if after.channel.id in self._log_channel_ids(after.guild):
             return
+        if not antispam_guard.INVITE_RE.search(before.content or "") and antispam_guard.INVITE_RE.search(after.content or ""):
+            if await antispam_guard.invite_link_check(self, after):
+                return
         await self.event_log(
             after.guild, "messages", "✏️ Message edited", f"[Jump to message]({after.jump_url})",
             0xF1C40F,
@@ -900,6 +904,8 @@ class ServerBot(discord.Client):
                 self.log(f"[info-channel] could not delete in "
                          f"#{message.channel.name}: {e}")
             return
+        if await antispam_guard.invite_link_check(self, message):
+            return
         if await rolesys.apology_check(self, message):
             return
         if await rolesys.roles_request_check(self, message):
@@ -952,9 +958,8 @@ class ServerBot(discord.Client):
         if message.author.guild_permissions.manage_messages:
             return False  # staff are exempt
         reason = None
-        if cfg.get("block_invites") and INVITE_RE.search(message.content):
-            reason = "invite"
-        elif cfg.get("block_links") and LINK_RE.search(message.content):
+        # Invite links handled by adam rule (warn/kick/15min), never here.
+        if cfg.get("block_links") and LINK_RE.search(INVITE_RE.sub("", message.content)):
             reason = "link"
         else:
             now = time.time()

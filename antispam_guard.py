@@ -38,7 +38,9 @@ Integration فـ bot.py (3 زيادات):
               return
 """
 
+import asyncio
 import datetime
+import random
 import re
 import time
 from collections import defaultdict, deque
@@ -62,7 +64,7 @@ DEFAULTS = {
     "mute_minutes": 40320,       # 28 يوم (الحد الأقصى ديال Discord) (فـ حالة action="mute")
 }
 
-INVITE_RE = re.compile(r"(?:discord\.gg/|discord(?:app)?\.com/invite/)(\w+)", re.I)
+INVITE_RE = re.compile(r"(?:https?://)?(?:www\.)?(?:discord\.gg/|discord(?:app)?\.com/invite/)([\w-]+)", re.I)
 
 # (guild_id, user_id) -> {"msgs": deque(timestamps), "chans": deque((ts, channel_id))}
 _tracker = defaultdict(lambda: {"msgs": deque(), "chans": deque()})
@@ -102,6 +104,244 @@ async def _is_own_invite(client, code, guild):
         for k in [k for k, v in _invite_cache.items() if now - v[0] > 600]:
             _invite_cache.pop(k, None)
     return own
+
+
+
+
+# ---------------- adam invite link rule (2026-12-25) ----------------
+# First external Discord invite: allowed to stay 15 minutes, fast warning
+# reply. Second external invite by same member: delete + kick, then reset
+# so a rejoin starts fresh. Owner/Founder/staff/bots and HERMANOS own
+# invites are exempt. This overrides SpamShield instant invite punish,
+# bot.check_antispam block_invites, antiraid link and SmartMod scam invite.
+INVITE_DELETE_SECONDS = 15 * 60
+_own_invite_codes = {}       # guild_id -> (ts, {codes})
+_invite_locks = {}
+
+_FIRST_LINES = [
+    "{m} ⚠️ Awel mara ghadi nkhaliha lik, walakin lien ghadi ytmsah b3d 15min. Ila 3awdti tsift lien akhr ghadi ttkika 😡",
+    "{m} 👀 Sma3 mzyan a sahbi, had lien ghadi yb9a ghir 15min w ytmsah. Ila 3awdti tsift lien akhr ghadi ttkika 🤬",
+    "{m} 🚨 Hadchi awel w akher tahdir, lien ghadi ytmsah b3d 15min. Ila 3awdti tsift lien akhr ghadi ttkika 👊",
+    "{m} 😤 Ma t3awdch had lhedra, lien ghadi ytmsah b3d 15min. Ila 3awdti tsift lien akhr ghadi ttkika 💢",
+    "{m} ⛔ Khditi forsa wahda, lien ghadi ytmsah b3d 15min. Ila 3awdti tsift lien akhr ghadi ttkika 🔥",
+    "{m} 🤨 Rak mhadar daba, lien ghadi ytmsah b3d 15min. Ila 3awdti tsift lien akhr ghadi ttkika ⚡",
+]
+_KICK_LINES = [
+    "{m} 🤬 Golna lik ma t3awdch, daba ttkikiti. Bslama a sahbi 👊",
+    "{m} 😡 Tahdir lawal ma nfa3ch m3ak, ttkikiti daba 💢",
+    "{m} 🚨 Lien tani ya3ni kick, hadi hiya l9a3ida 🔥",
+    "{m} ⛔ 3awdtiha w khditi kick dyalek, sir bslama 😤",
+    "{m} 👀 Ma sma3tich lhedra, daba barra ⚡",
+]
+
+def _invite_cfg(client, guild):
+    cfg = client.config.setdefault(str(guild.id), {})
+    return cfg.setdefault("invite_links", {"warned": {}, "pending_deletes": []})
+
+def _persist(client):
+    try:
+        client.persist()
+    except Exception:
+        try:
+            import bot as _bot
+            _bot.save_config(client.config)
+        except Exception:
+            pass
+
+def _invite_exempt(guild, member):
+    if member is None or getattr(member, "bot", False):
+        return True
+    if member.id == guild.owner_id:
+        return True
+    for r in getattr(member, "roles", []) or []:
+        name = (getattr(r, "name", "") or "").casefold()
+        if "owner perms" in name:
+            continue
+        if "owner" in name or "founder" in name:
+            return True
+    perms = getattr(member, "guild_permissions", None)
+    if perms and (getattr(perms, "administrator", False)
+                  or getattr(perms, "manage_messages", False)
+                  or getattr(perms, "manage_guild", False)
+                  or getattr(perms, "kick_members", False)
+                  or getattr(perms, "ban_members", False)
+                  or getattr(perms, "moderate_members", False)):
+        return True
+    return False
+
+async def _own_codes(client, guild):
+    now = time.time()
+    hit = _own_invite_codes.get(guild.id)
+    if hit and now - hit[0] < 600:
+        return hit[1]
+    codes = set()
+    try:
+        for inv in await guild.invites():
+            if getattr(inv, "code", None):
+                codes.add(inv.code)
+    except Exception:
+        pass
+    _own_invite_codes[guild.id] = (now, codes)
+    return codes
+
+async def _is_external_invite(client, guild, codes):
+    own = await _own_codes(client, guild)
+    for code in codes:
+        if code in own:
+            continue
+        # Not in cached own list: verify once (own invite may need perms
+        # guild.invites lacks). Unknown/fake still counts as a sent link,
+        # first time is only a warning, he was told before any kick.
+        try:
+            inv = await asyncio.wait_for(client.fetch_invite(code), timeout=2)
+            if inv is not None and getattr(inv, "guild", None) is not None \
+                    and inv.guild.id == guild.id:
+                own.add(code)
+                continue
+        except Exception:
+            pass
+        return True
+    return False
+
+def _pick_line(client, guild, lines):
+    cfg = _invite_cfg(client, guild)
+    last = cfg.get("last_line")
+    idx = random.randrange(len(lines))
+    if len(lines) > 1 and idx == last:
+        idx = (idx + 1) % len(lines)
+    cfg["last_line"] = idx
+    return lines[idx]
+
+async def invite_link_check(client, message):
+    """True if handled (first warn or second kick), False to continue."""
+    if not getattr(message, "guild", None) or getattr(message.author, "bot", False):
+        return False
+    codes = INVITE_RE.findall(message.content or "")
+    if not codes:
+        return False
+    guild, member = message.guild, message.author
+    if _invite_exempt(guild, member):
+        return False
+    if not await _is_external_invite(client, guild, codes):
+        return False
+    lock = _invite_locks.setdefault((guild.id, member.id), asyncio.Lock())
+    async with lock:
+        cfg = _invite_cfg(client, guild)
+        warned = cfg.setdefault("warned", {})
+        entry = warned.get(str(member.id)) or {}
+        count = int(entry.get("count") or 0) + 1
+        now = time.time()
+        if count < 2:
+            warned[str(member.id)] = {"count": 1, "first_ts": now, "last_ts": now}
+            pending = cfg.setdefault("pending_deletes", [])
+            if not any(int(x.get("message_id") or 0) == message.id for x in pending):
+                pending.append({"channel_id": message.channel.id,
+                                "message_id": message.id,
+                                "user_id": member.id,
+                                "delete_at": now + INVITE_DELETE_SECONDS})
+            line = _pick_line(client, guild, _FIRST_LINES).format(m=member.mention)
+            _persist(client)
+            try:
+                await message.reply(line, mention_author=True)
+            except Exception:
+                try:
+                    await message.channel.send(line)
+                except Exception:
+                    pass
+            try:
+                await client.guild_log(guild, f"⚠️ Invite link awel mara: {member.mention} tahdar, lien ytmsah b3d 15min")
+            except Exception:
+                pass
+            return True
+        # second: delete link, kick, announce, reset after successful kick
+        try:
+            await message.delete()
+        except Exception:
+            pass
+        kicked = False
+        try:
+            await member.kick(reason="Discord invite link tanya b3d tahdir")
+            kicked = True
+        except Exception as e:
+            try:
+                client.log(f"[invite-link] kick failed {member}: {e}")
+            except Exception:
+                pass
+        if kicked:
+            warned.pop(str(member.id), None)
+            line = _pick_line(client, guild, _KICK_LINES).format(m=member.mention)
+        else:
+            warned[str(member.id)] = {"count": count, "first_ts": entry.get("first_ts") or now, "last_ts": now}
+            line = f"{member.mention} 😡 Lien tani, walakin ma 9dertch nkikik daba. Staff ghadi ychofok 👊"
+        _persist(client)
+        try:
+            await message.channel.send(line)
+        except Exception:
+            pass
+        try:
+            await client.guild_log(guild, f"🚨 Invite link tanya: {member.mention} {'ttkika' if kicked else 'kick failed'}")
+        except Exception:
+            pass
+        return True
+
+async def _delete_pending_once(client):
+    now = time.time()
+    changed = False
+    for gid, gcfg in list((getattr(client, "config", {}) or {}).items()):
+        if not isinstance(gcfg, dict):
+            continue
+        cfg = gcfg.get("invite_links") or {}
+        pending = cfg.get("pending_deletes") or []
+        if not pending:
+            continue
+        guild = client.get_guild(int(gid)) if str(gid).isdigit() else None
+        keep = []
+        for item in pending:
+            if float(item.get("delete_at") or 0) > now:
+                keep.append(item)
+                continue
+            changed = True
+            channel = None
+            if guild is not None:
+                channel = guild.get_channel_or_thread(int(item.get("channel_id") or 0)) \
+                    if hasattr(guild, "get_channel_or_thread") else guild.get_channel(int(item.get("channel_id") or 0))
+            if channel is None:
+                channel = client.get_channel(int(item.get("channel_id") or 0))
+            if channel is None:
+                continue
+            try:
+                msg = await channel.fetch_message(int(item.get("message_id") or 0))
+                if INVITE_RE.search(msg.content or ""):
+                    await msg.delete()
+            except discord.NotFound:
+                pass
+            except Exception as e:
+                item["tries"] = int(item.get("tries") or 0) + 1
+                if item["tries"] < 3:
+                    item["delete_at"] = now + 60
+                    keep.append(item)
+                try:
+                    client.log(f"[invite-link] pending delete failed: {e}")
+                except Exception:
+                    pass
+        cfg["pending_deletes"] = keep
+    if changed:
+        _persist(client)
+
+async def pending_delete_loop(client):
+    try:
+        await client.wait_until_ready()
+    except Exception:
+        pass
+    while True:
+        try:
+            await _delete_pending_once(client)
+        except Exception as e:
+            try:
+                client.log(f"[invite-link] delete loop: {e}")
+            except Exception:
+                pass
+        await asyncio.sleep(20)
 
 
 # ---------------- punishment ----------------
@@ -222,12 +462,8 @@ async def on_message(client, message):
 
     reason = None
 
-    # 1) invite ديال سيرفر آخر -> عقاب فوري
-    if cfg["instant_on_invite"]:
-        for code in INVITE_RE.findall(message.content):
-            if await _is_own_invite(client, code, guild) is False:
-                reason = "invite link"
-                break
+    # Invite links: adam rule in invite_link_check (warn then kick),
+    # never SpamShield instant punish here.
 
     # 2) بزاف ديال الرسائل فـ وقت قصير
     now = time.time()
@@ -298,9 +534,9 @@ def register(bot):
         emb.add_field(name="New-member window", value=f"{cfg['window_minutes']} min")
         emb.add_field(name="Message burst", value=f">{cfg['max_messages']} msgs / {cfg['burst_seconds']}s")
         emb.add_field(name="Cross-channel", value=f">{cfg['max_channels']} channels / {cfg['channel_window_seconds']}s")
-        emb.add_field(name="Instant on invite", value="✅" if cfg["instant_on_invite"] else "❌")
+        emb.add_field(name="Invite links", value="awel tahdir, tani kick, lien ytmsah b3d 15min")
         emb.add_field(name="Action", value=cfg["action"].upper())
-        emb.add_field(name="Exempt", value="server owner only")
+        emb.add_field(name="Exempt", value="owner/founder/staff/bots, own invites")
         emb.add_field(name="Purge depth", value=f"last {cfg['delete_back_hours']}h")
         await inter.response.send_message(embed=emb, ephemeral=True)
 
