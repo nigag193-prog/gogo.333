@@ -164,14 +164,7 @@ def _invite_exempt(guild, member):
             continue
         if "owner" in name or "founder" in name:
             return True
-    perms = getattr(member, "guild_permissions", None)
-    if perms and (getattr(perms, "administrator", False)
-                  or getattr(perms, "manage_messages", False)
-                  or getattr(perms, "manage_guild", False)
-                  or getattr(perms, "kick_members", False)
-                  or getattr(perms, "ban_members", False)
-                  or getattr(perms, "moderate_members", False)):
-        return True
+    # adam 2026-12-25: staff perms NOT exempt, BIZIGA got no warning
     return False
 
 async def _own_codes(client, guild):
