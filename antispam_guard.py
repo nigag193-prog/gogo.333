@@ -109,28 +109,33 @@ async def _is_own_invite(client, code, guild):
 
 
 # ---------------- adam invite link rule (2026-12-25) ----------------
-# First external Discord invite: allowed to stay 15 minutes, fast warning
-# reply. Second external invite by same member: delete + kick, then reset
-# so a rejoin starts fresh. Owner/Founder/staff/bots and HERMANOS own
-# invites are exempt. This overrides SpamShield instant invite punish,
-# bot.check_antispam block_invites, antiraid link and SmartMod scam invite.
+# One external Discord invite per member per hour: allowed to stay
+# 15 minutes, fast warning reply in the same channel tagging him.
+# Second external invite within 1 hour of the first: delete + kick.
+# After 1 hour he may send one again, fresh. Owner/Founder/staff/bots
+# and HERMANOS own invites are exempt. This overrides SpamShield
+# instant invite punish, bot.check_antispam block_invites, antiraid
+# link and SmartMod scam invite.
 INVITE_DELETE_SECONDS = 15 * 60
+INVITE_WINDOW_SECONDS = 60 * 60
 _own_invite_codes = {}       # guild_id -> (ts, {codes})
 _invite_locks = {}
 
 _FIRST_LINES = [
-    "{m} ⚠️ Awel mara ghadi nkhaliha lik, walakin lien ghadi ytmsah b3d 15min. Ila 3awdti tsift lien akhr ghadi ttkika 😡",
-    "{m} 👀 Sma3 mzyan a sahbi, had lien ghadi yb9a ghir 15min w ytmsah. Ila 3awdti tsift lien akhr ghadi ttkika 🤬",
-    "{m} 🚨 Hadchi awel w akher tahdir, lien ghadi ytmsah b3d 15min. Ila 3awdti tsift lien akhr ghadi ttkika 👊",
-    "{m} 😤 Ma t3awdch had lhedra, lien ghadi ytmsah b3d 15min. Ila 3awdti tsift lien akhr ghadi ttkika 💢",
-    "{m} ⛔ Khditi forsa wahda, lien ghadi ytmsah b3d 15min. Ila 3awdti tsift lien akhr ghadi ttkika 🔥",
-    "{m} 🤨 Rak mhadar daba, lien ghadi ytmsah b3d 15min. Ila 3awdti tsift lien akhr ghadi ttkika ⚡",
+    "{m} ⚠️ 3andek ha9 tsift lien wahd f sa3a, had lien ytmsah mora 15min. Ila sift lien akhr 9bal sa3a ghadi ttkika 😡",
+    "{m} 👀 Sma3 mzyan a sahbi, lien ytmsah mora 15min. Ila sift lien akhr 9bal sa3a ghadi ttkika 🤬",
+    "{m} 🚨 Had lien ghadi yb9a ghir 15min w ytmsah. Ila sift lien akhr 9bal sa3a ghadi ttkika 👊",
+    "{m} 😤 Lien wahd f sa3a w safi, had lien ytmsah mora 15min. Ila sift lien akhr 9bal sa3a ghadi ttkika 💢",
+    "{m} ⛔ Khditi lien dyal had sa3a, ytmsah mora 15min. Ila sift lien akhr 9bal sa3a ghadi ttkika 🔥",
+    "{m} 🤨 Rak mhadar daba, lien ytmsah mora 15min. Ila sift lien akhr 9bal sa3a ghadi ttkika ⚡",
+    "{m} 🫵 Ma t3awdch 9bal sa3a, lien ytmsah mora 15min. Ila sift lien akhr 9bal sa3a ghadi ttkika 😤",
+    "{m} 📢 Hadchi howa lien dyalek f had sa3a, ytmsah mora 15min. Ila sift lien akhr 9bal sa3a ghadi ttkika 💥",
 ]
 _KICK_LINES = [
-    "{m} 🤬 Golna lik ma t3awdch, daba ttkikiti. Bslama a sahbi 👊",
-    "{m} 😡 Tahdir lawal ma nfa3ch m3ak, ttkikiti daba 💢",
-    "{m} 🚨 Lien tani ya3ni kick, hadi hiya l9a3ida 🔥",
-    "{m} ⛔ 3awdtiha w khditi kick dyalek, sir bslama 😤",
+    "{m} 🤬 Golna lik lien wahd f sa3a, sift tani 9bal sa3a w daba ttkikiti 👊",
+    "{m} 😡 Ma tsannitich sa3a, lien tani ya3ni kick 💢",
+    "{m} 🚨 Sift lien akhr 9bal sa3a, hadi hiya l9a3ida w ttkikiti 🔥",
+    "{m} ⛔ 3awdtiha 9bal sa3a w khditi kick dyalek, sir bslama 😤",
     "{m} 👀 Ma sma3tich lhedra, daba barra ⚡",
 ]
 
@@ -213,7 +218,7 @@ def _pick_line(client, guild, lines):
     return lines[idx]
 
 async def invite_link_check(client, message):
-    """True if handled (first warn or second kick), False to continue."""
+    """True if handled (allowed hourly link or kick), False to continue."""
     if not getattr(message, "guild", None) or getattr(message.author, "bot", False):
         return False
     codes = INVITE_RE.findall(message.content or "")
@@ -229,9 +234,15 @@ async def invite_link_check(client, message):
         cfg = _invite_cfg(client, guild)
         warned = cfg.setdefault("warned", {})
         entry = warned.get(str(member.id)) or {}
-        count = int(entry.get("count") or 0) + 1
         now = time.time()
-        if count < 2:
+        # adam 2026-12-25: one link per hour. The window runs from the
+        # first allowed link; a second inside it kicks, after it the
+        # member is fresh again. Legacy entries (count/first_ts from
+        # the old first-ever rule) keep working via first_ts.
+        first_ts = float(entry.get("first_ts") or entry.get("last_ts") or 0)
+        within_hour = bool(first_ts) and now - first_ts < INVITE_WINDOW_SECONDS
+        count = int(entry.get("count") or 0) + 1 if within_hour else 1
+        if not within_hour:
             warned[str(member.id)] = {"count": 1, "first_ts": now, "last_ts": now}
             pending = cfg.setdefault("pending_deletes", [])
             if not any(int(x.get("message_id") or 0) == message.id for x in pending):
@@ -241,6 +252,9 @@ async def invite_link_check(client, message):
                                 "delete_at": now + INVITE_DELETE_SECONDS})
             line = _pick_line(client, guild, _FIRST_LINES).format(m=member.mention)
             _persist(client)
+            # adam: warning in the same channel the link was posted in,
+            # tagging that member (reply keeps it in place; the line
+            # itself also carries his mention).
             try:
                 await message.reply(line, mention_author=True)
             except Exception:
@@ -249,18 +263,18 @@ async def invite_link_check(client, message):
                 except Exception:
                     pass
             try:
-                await client.guild_log(guild, f"⚠️ Invite link awel mara: {member.mention} tahdar, lien ytmsah b3d 15min")
+                await client.guild_log(guild, f"⚠️ Invite link: {member.mention} tahdar, lien ytmsah mora 15min, tani 9bal sa3a = kick")
             except Exception:
                 pass
             return True
-        # second: delete link, kick, announce, reset after successful kick
+        # second within the hour: delete link, kick, announce in same channel
         try:
             await message.delete()
         except Exception:
             pass
         kicked = False
         try:
-            await member.kick(reason="Discord invite link tanya b3d tahdir")
+            await member.kick(reason="Discord invite link tani 9bal sa3a")
             kicked = True
         except Exception as e:
             try:
@@ -271,15 +285,15 @@ async def invite_link_check(client, message):
             warned.pop(str(member.id), None)
             line = _pick_line(client, guild, _KICK_LINES).format(m=member.mention)
         else:
-            warned[str(member.id)] = {"count": count, "first_ts": entry.get("first_ts") or now, "last_ts": now}
-            line = f"{member.mention} 😡 Lien tani, walakin ma 9dertch nkikik daba. Staff ghadi ychofok 👊"
+            warned[str(member.id)] = {"count": count, "first_ts": first_ts or now, "last_ts": now}
+            line = f"{member.mention} 😡 Sift lien tani 9bal sa3a, walakin ma 9dertch nkikik daba. Staff ghadi ychofok 👊"
         _persist(client)
         try:
             await message.channel.send(line)
         except Exception:
             pass
         try:
-            await client.guild_log(guild, f"🚨 Invite link tanya: {member.mention} {'ttkika' if kicked else 'kick failed'}")
+            await client.guild_log(guild, f"🚨 Invite link tani 9bal sa3a: {member.mention} {'ttkika' if kicked else 'kick failed'}")
         except Exception:
             pass
         return True
@@ -534,7 +548,7 @@ def register(bot):
         emb.add_field(name="New-member window", value=f"{cfg['window_minutes']} min")
         emb.add_field(name="Message burst", value=f">{cfg['max_messages']} msgs / {cfg['burst_seconds']}s")
         emb.add_field(name="Cross-channel", value=f">{cfg['max_channels']} channels / {cfg['channel_window_seconds']}s")
-        emb.add_field(name="Invite links", value="awel tahdir, tani kick, lien ytmsah b3d 15min")
+        emb.add_field(name="Invite links", value="lien wahd f sa3a, ytmsah mora 15min, tani 9bal sa3a = kick")
         emb.add_field(name="Action", value=cfg["action"].upper())
         emb.add_field(name="Exempt", value="owner/founder/staff/bots, own invites")
         emb.add_field(name="Purge depth", value=f"last {cfg['delete_back_hours']}h")
