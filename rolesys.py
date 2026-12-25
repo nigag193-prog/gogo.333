@@ -2,6 +2,7 @@
 """Role self-service, warning/moderation and command guard for GOGO."""
 import asyncio
 import json
+import random
 import re
 import time
 import datetime
@@ -1228,8 +1229,8 @@ async def guard_command(bot, message):
 
     try:
         await message.channel.send(
-            f"⚠️ {message.author.mention} ماعندكش الحق تستعمل هاد command هنا. "
-            "استعمل غير commands المسموحين ليك.",
+            f"⚠️ {message.author.mention} ma 3andekch lha9 tsta3mel had command hna a sahbi. "
+            "sta3mel ghir commands lli msmo7in lik 👀",
             delete_after=6,
         )
     except discord.HTTPException:
@@ -1254,13 +1255,13 @@ class _RoleSelect(discord.ui.Select):
                 discord.SelectOption(
                     label=label[:100],
                     value=str(role.id),
-                    description="اختار هاد الرول",
+                    description="khtar had rol",
                     emoji=emoji,
                 )
             )
 
         super().__init__(
-            placeholder="اختار الرول اللي بغيتي…",
+            placeholder="khtar rol lli bghiti",
             min_values=1,
             max_values=1,
             options=options,
@@ -1277,7 +1278,7 @@ class _RoleSelect(discord.ui.Select):
 
         if target is None or target not in allowed:
             await interaction.response.send_message(
-                "❌ هاد الرول ما بقاتش متاحة ليك. عاود `/get role`.",
+                "❌ had rol ma b9atch motaha lik a sahbi. 3awd `/get role` 👀",
                 ephemeral=True,
             )
             return
@@ -1286,7 +1287,7 @@ class _RoleSelect(discord.ui.Select):
 
         if target in member.roles:
             await interaction.response.send_message(
-                f"ℹ️ عندك **{target.name}** من قبل.",
+                f"ℹ️ 3andek **{target.name}** men 9bel a sahbi.",
                 ephemeral=True,
             )
             return
@@ -1295,15 +1296,15 @@ class _RoleSelect(discord.ui.Select):
             await member.add_roles(target, reason="/get role self-service")
         except discord.HTTPException:
             await interaction.response.send_message(
-                f"❌ ماقدرتش نعطيك **{target.name}**. "
-                "خاص رتبة البوت تكون فوق هاد الرول فـDiscord، "
-                "وتكون عندو Manage Roles.",
+                f"❌ ma 9dartch n3tik **{target.name}** a sahbi. "
+                "khas rotbat lbot tkon fo9 had rol f Discord, "
+                "w ykon 3ando Manage Roles 👀",
                 ephemeral=True,
             )
             return
 
         await interaction.response.send_message(
-            f"✅ خديتي **{target.name}** 🎉",
+            f"✅ khditi **{target.name}** 🎉",
             ephemeral=True,
         )
 
@@ -1386,9 +1387,40 @@ class _RolePanelView(discord.ui.View):
             self.add_item(button)
 
 
+# adam 2026-12-25: Warn 2 reminder must vary, never the same line every
+# day. Angry emoji in every line, rotated per member (warn2_last_line).
+WARN2_REMINDER_LINES = [
+    "😡 {mention} mazal ma gulti smahli ababa gogo a 9awad? Warn 2 3andek, wahda akhra w rolat ghadi ymchiw 👊",
+    "🤬 {mention} a zamel, smahli ababa gogo mazal ma sma3tha mennek. Warn 2, ghalta wahda w ghadi tb9a ghir b Member 💢",
+    "👊 {mention} finak a sahbi, harbti? goul smahli ababa gogo w salina, wala warn akhor w rolat ghadi ytayro 😡",
+    "😤 {mention} rasi wja3ni mennek, Warn 2 w mazal ma tlabti smah. goul smahli ababa gogo daba 🤬",
+    "💢 {mention} wach katsanna nb9a nsaynek? smahli ababa gogo, ghir jouj kalimat a 9awad, goulhom w hna salina 😡",
+    "😡 {mention} ana ma nsitakch a zamel. Warn 2 3andek w smahli ababa gogo mazal ma gultiha, wahda akhra w ghadi tchouf 👊",
+    "🤬 {mention} tfakkar chno darti w goul smahli ababa gogo, 9bel ma warn talet yhayad lik ga3 rolat 😤",
+    "👊 {mention} a sahbi rja3 l 3a9lek, smahli ababa gogo w ghadi nsamah lik. b9iti hakda, rolat ghadi ymchiw 💢",
+    "😤 {mention} mazal katmattal ma wa9a3 walou? Warn 2 msajjal 3andek, goul smahli ababa gogo w baraka 😡",
+    "💢 {mention} lwa9t kaydoz a 9awad w nta sakat. smahli ababa gogo daba, wala ghadi nkammal m3ak b warn akhor 🤬",
+    "😡 {mention} wach bghiti tb9a b Member bohdha? goul smahli ababa gogo w rja3 bhal nass 👊",
+    "🤬 {mention} ana GOGO ma kansach. Warn 2, w smahli ababa gogo hiya tri9ek l wahida bach tsalak 😤",
+    "👊 {mention} yallah a zamel, kalma wahda mennek w nsaw hadchi kamal: smahli ababa gogo 💢",
+    "😤 {mention} 9arrabti men lhad a sahbi, warn wahd akhor w rolat kamlin ghadi ymchiw. goul smahli ababa gogo 😡",
+]
+
+
+def _warn2_reminder_line(cfg, uid, mention):
+    """Pick a reminder line different from the last one this member got,
+    remember it in cfg so restarts do not repeat it either."""
+    last = (cfg.get("warn2_last_line") or {}).get(str(uid))
+    choices = [i for i in range(len(WARN2_REMINDER_LINES)) if i != last]
+    idx = random.choice(choices)
+    cfg.setdefault("warn2_last_line", {})[str(uid)] = idx
+    return WARN2_REMINDER_LINES[idx].format(mention=mention)
+
+
 async def _warn2_reminder_loop(bot):
     """Idea 7: Warn 2 member who does not apologise in 24h gets tagged
-    hourly in ask-gogo until he says smahli ababa gogo or hits Warn 3."""
+    once a day in ask-gogo, varied line each time, until he says
+    smahli ababa gogo or hits Warn 3."""
     import asyncio as _a
     await bot.wait_until_ready()
     while not bot.is_closed():
@@ -1418,9 +1450,7 @@ async def _warn2_reminder_loop(bot):
                     last = (cfg.get("warn2_last_tag") or {}).get(str(uid))
                     if last and time.time() - float(last) < 86400:
                         continue
-                    await chan.send(
-                        f"🤖 {member.mention} mazal ma gulti smahli ababa "
-                        "gogo a 9awad? Warn 2 3andek, wahda akhra w rolat ghadi ymchiw.")
+                    await chan.send(_warn2_reminder_line(cfg, uid, member.mention))
                     cfg.setdefault("warn2_last_tag", {})[str(uid)] = time.time()
                     bot.persist()
         except Exception:
@@ -1454,7 +1484,7 @@ def register(bot):
 
     @group.command(
         name="role",
-        description="خذ رول مسموح ليك بهاد السيرفر",
+        description="khod rol msmo7 lik f had server",
     )
     @app_commands.guild_only()
     async def get_role(interaction: discord.Interaction):
@@ -1467,21 +1497,21 @@ def register(bot):
             reason = ""
 
             if limit is None:
-                reason = "ما لقيتش الرول القصوى **🌟 [HR] Legend** فالسيرفر."
+                reason = "ma l9itch rol l9oswa **🌟 [HR] Legend** f server."
             elif guild.me is None or guild.me.top_role.position <= 0:
-                reason = "bot role ما بايناش عندي."
+                reason = "bot role ma baynach 3andi."
             else:
-                reason = "تأكد أن bot role طالع فوق الرولات اللي بغيتي Gogo يعطيها."
+                reason = "taakkad anna bot role tala3 fo9 rolat lli bghiti GOGO y3tiha."
 
             await interaction.response.send_message(
-                f"❌ ما كايناش دابا حتى رول قابلة للاختيار. {reason}",
+                f"❌ ma kaynach daba hta rol 9abla l ikhtiyar a sahbi. {reason} 👀",
                 ephemeral=True,
             )
             return
 
         await interaction.response.send_message(
-            f"🎭 اختار الرول اللي بغيتي.\n"
-            f"**أقصى رول يقدر Gogo يعطيها:** "
+            f"🎭 khtar rol lli bghiti a sahbi.\n"
+            f"**a9sa rol y9dar GOGO y3tiha:** "
             f"{limit.name if limit else MAX_GIVE_ROLE}",
             view=_RolePage(allowed),
             ephemeral=True,
@@ -1489,7 +1519,7 @@ def register(bot):
 
     @group.command(
         name="panel",
-        description="نشر لوحة اختيار الرولات فهاد القناة",
+        description="nchar lawhat ikhtiyar rolat f had channel",
     )
     @app_commands.guild_only()
     @app_commands.checks.has_permissions(manage_roles=True)
@@ -1499,8 +1529,8 @@ def register(bot):
 
         if not allowed:
             await interaction.response.send_message(
-                "❌ ما لقيتش رولات متاحة. تأكد من إعدادات الرولات "
-                "ووجود 🌟 [HR] Legend.",
+                "❌ ma l9itch rolat motaha a sahbi. taakkad men i3dadat rolat "
+                "w wojod 🌟 [HR] Legend 👀",
                 ephemeral=True,
             )
             return
@@ -1523,8 +1553,8 @@ def register(bot):
         embed = discord.Embed(
             title=panel_title,
             description=(
-                "اختار الرولات اللي بغيتي من الأزرار لتحت.\n"
-                "ضغط مرة أخرى على نفس الزر باش تحيد الرول.\n\n"
+                "khtar rolat lli bghiti men azrar ltaht a sahbi.\n"
+                "dghat mara akhra 3la nafs zrar bach thayad rol.\n\n"
                 + "\n".join(lines)
             ),
             color=discord.Colour.from_rgb(124, 58, 237),
@@ -1539,12 +1569,12 @@ def register(bot):
                 view=_RolePanelView(allowed),
             )
             await interaction.followup.send(
-                "✅ تنشرات Role Panel بنجاح فهاد القناة.",
+                "✅ tnachrat Role Panel b najah f had channel 🔥",
                 ephemeral=True,
             )
         except discord.HTTPException as error:
             await interaction.followup.send(
-                f"❌ ماقدرتش ننشر Panel: {str(error)[:300]}",
+                f"❌ ma 9dartch nanchr Panel a sahbi: {str(error)[:300]} 👀",
                 ephemeral=True,
             )
 

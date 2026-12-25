@@ -2160,8 +2160,8 @@ class ServerBot(discord.Client):
                 cfg["assistant"]["exclude_ids"] = [roles[n].id for n in asst.get("exclude_roles", [])
                                                    if n in roles]
             await channels[asst["channel"]].send(
-                "🤖 **GOGO Assistant**\nاضغط على الزر باش تسول Gogo مباشرة.\n"
-                "تقدر حتى تكتب سؤالك هنا عادي.",
+                "🤖 **GOGO Assistant**\ndghat 3la zrar bach tsawel GOGO nichan a sahbi.\n"
+                "t9dar hta tktab soualek hna 3adi 😎",
                 view=assistant.GogoPanel())
             self.log(f"AI assistant ready in #{channels[asst['channel']].name} "
                      "(answers about the server in any language)")

@@ -68,7 +68,7 @@ GHOST_LINES = [
 GHOST_BACK_LINES = [
     "{who} rja3 men l-mawt! Sawto ba9i kayn 😂",
     "Ghost {who} tkalem! Ma3jiza f HERMANOS 🔥",
-    "{who} fa9 أخيرا, marhba bik bin l-a7ya2 😄",
+    "{who} fa9 akhira, marhba bik bin la7ya2 😄",
     "Sawt {who} rja3, safi ma ba9ach ghost 👻➡️😄",
 ]
 ANNIVERSARY_LINES = [
@@ -503,7 +503,7 @@ async def on_message(bot, message):
         if attempts >= QUIZ_MAX_ATTEMPTS:
             _quiz_clear(bot, message.guild.id)
             await message.reply(
-                f"❌ Safya, salat l-mohawalat 😂 L-jawab الصحيح kan: "
+                f"❌ safya, salat lmohawalat 😂 ljawab ssahih kan: "
                 f"**{accepted[0]}**. Marra akhra rakaz aktar a {message.author.display_name}")
             return
         _conn(bot).execute("UPDATE gogo_quiz SET attempts=? WHERE guild=?",

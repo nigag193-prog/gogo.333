@@ -230,7 +230,7 @@ async def apply(bot, message, v):
             did.append("muted 60 min")
         except discord.HTTPException:
             pass
-    await message.channel.send(f"🤖 {a.mention} الرسالة ديالك تحيدات ({kind}). إلا كنتي كتعتقد بلي غلط، استعمل `/appeal`.",
+    await message.channel.send(f"🤖 {a.mention} message dyalek thaydat a sahbi ({kind}). ila kanti kat3ta9ad belli ghlat, sta3mel `/appeal` 👀",
                                delete_after=12, allowed_mentions=oa.NO_PINGS)
     try:
         await a.send(f"Your message in **{g.name}** was removed: {kind}. If this is a mistake, use /appeal in the server.")

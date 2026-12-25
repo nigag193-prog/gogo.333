@@ -100,7 +100,7 @@ DARIJA KAMLA 2 (everyday Moroccan, understand all spellings):
   tramtk, kelb, hmar, mkalkh, lmlawi, l9lawi, taboun, waskh, jahil
 - praise: nadi, mzyan, zwin, bravo, ahsan, top, khayb la, 3ajib, da7k, mot3a
 Any Darija word not listed: guess from context and similar spelling, never say you do not understand
-Darija. Reply in Darija Latin, short, like a Moroccan friend.
+Darija. Reply ONLY in Darija Latin like adam talks, short, like a Moroccan friend. NEVER Arabic script in your reply, not even one word, even if adam wrote Arabic. No ellipsis dots .... and no hyphens inside words. Put 1 or 2 emojis matching mood, varied: angry or roast 😡 🤬 💢 👊, laughing 😂 🤣 💀, normal 😎 🔥 👀.
 UNDERSTAND LIKE A HUMAN, ANY SPELLING: adam writes Darija fast with typos, missing letters,
 swapped letters, numbers for letters (3,7,9,5,2), no spaces, CAPS, French/Spanish mixed.
 Examples: "wacg" = wach, "fhama" = l-fham, "kaaassmla" = kamla, "bhalk" = bhalek,
@@ -1271,8 +1271,8 @@ async def build_steps(bot, message, data, known):
                 errors.append("I could not find the ask-gogo channel."); continue
             async def run(target=target):
                 import assistant as _asst
-                await target.send("🤖 **GOGO Assistant**\nاضغط على الزر باش تسول Gogo مباشرة.\n"
-                                  "تقدر حتى تكتب سؤالك هنا عادي.", view=_asst.GogoPanel())
+                await target.send("🤖 **GOGO Assistant**\ndghat 3la zrar bach tsawel GOGO nichan a sahbi.\n"
+                                  "t9dar hta tktab soualek hna 3adi 😎", view=_asst.GogoPanel())
                 return f"🤖 Raj3t **Start Chat** f #{target.name}."
             steps.append({"desc": f"re-post Start Chat panel in #{target.name}",
                           "confirm": False, "run": run})
@@ -1330,8 +1330,8 @@ async def build_steps(bot, message, data, known):
                     acfg = bot.gcfg(g).get("assistant") or {}
                     if target.id == acfg.get("channel_id"):
                         import assistant as _asst
-                        await target.send("🤖 **GOGO Assistant**\nاضغط على الزر باش تسول Gogo مباشرة.\n"
-                                          "تقدر حتى تكتب سؤالك هنا عادي.", view=_asst.GogoPanel())
+                        await target.send("🤖 **GOGO Assistant**\ndghat 3la zrar bach tsawel GOGO nichan a sahbi.\n"
+                                          "t9dar hta tktab soualek hna 3adi 😎", view=_asst.GogoPanel())
                         note = " W raj3t lik **Start Chat** 🤖"
                 except Exception:
                     pass
@@ -1647,7 +1647,7 @@ async def build_steps(bot, message, data, known):
                 mid = await asyncio.to_thread(_kb().remember, g.id, fact, "owner", _key(bot, g))
                 if mid:
                     add_undo(f"forget: {fact[:40]}", lambda: asyncio.to_thread(_kb().forget, g.id, mid))
-                return f"🧠 تسجل عندي: {fact[:200]}"
+                return f"🧠 tsajjal 3andi a sahbi: {fact[:200]}"
             steps.append({"desc": f"remember: {fact[:60]}", "confirm": False, "run": run})
         elif t == "forget_memory":
             kb = _kb()
@@ -1663,7 +1663,7 @@ async def build_steps(bot, message, data, known):
 
             async def run(mid=mid, old=mine[mid]):
                 _kb().forget(g.id, mid)
-                return f"🗑️ نسيت: {old[:150]}"
+                return f"🗑️ nsit a sahbi: {old[:150]}"
             steps.append({"desc": f"forget memory: {mine[mid][:50]}", "confirm": False, "run": run})
         elif t in ("kb_add_channel", "kb_remove_channel"):
             kb = _kb()
@@ -1704,7 +1704,7 @@ async def build_steps(bot, message, data, known):
                     db.execute("DELETE FROM kb WHERE guild=? AND kind='channel'", (str(g.id),))
                     db.commit()
                 n = await kb.sync_guild(bot, g, limit=300)
-                return f"📚 قريت من جديد: {n} message(s) (the memories were not touched)."
+                return f"📚 9rit men jdid a sahbi: {n} message, w memories ma t9assouch 👀"
             steps.append({"desc": "re-read the info channels", "confirm": False, "run": run})
         elif t == "smartmod":
             mode = str(a.get("mode") or "").lower()
@@ -1941,8 +1941,8 @@ async def owner_command(bot, message, text, in_gogo):
     if not data:                                       # the AI call failed: tell the owner instead of acting like he is a member
         bot.log("[owner] the AI did not answer (see the [gogo-ai] lines above for the reason)")
         if NAME_RE.match(message.content or "") or any(m.id == bot.user.id for m in message.mentions):
-            await message.reply("⚠️ ما قدرتش نفهم الأمر دابا (الـ AI ما جاوبش). عاود بعد شوية. "
-                                "إلا تكرر الشي، شوف الـ Console ديال البوت: كاين سطر `[gogo-ai]` فيه السبب.",
+            await message.reply("⚠️ ma 9dartch nfham l amr daba a sahbi, l AI ma jawbch. 3awd ba3d chwiya 👀 "
+                                "ila tkarar hadchi, chof Console dyal lbot, kayn satr `[gogo-ai]` fih sabab.",
                                 allowed_mentions=NO_PINGS)
             return True
         return False

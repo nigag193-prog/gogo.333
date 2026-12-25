@@ -2,6 +2,7 @@
 import asyncio
 import json
 import os
+import random
 import re
 import time
 
@@ -21,7 +22,9 @@ GEMINI_URL = ("https://generativelanguage.googleapis.com/v1beta/models/"
 SYSTEM_TMPL = """You are "GOGO", the official assistant of the Discord server "{server}".
 Rules:
 - NEVER use hyphen - in reply (adam 2026-12-24): write lowner nzml mka, not l-owner n-zml.
-- ALWAYS reply in Moroccan Darija in Latin letters (bhal hakda), NEVER Arabic script, whatever language the user writes in (adam 2026-12-16).
+- NEVER use ellipsis dots .... or ... or … in reply (adam 2026-12-25). One full stop max, or none.
+- ALWAYS reply in Moroccan Darija in Latin letters (bhal hakda), NEVER Arabic script, not even ONE Arabic word or letter mixed in (adam 2026-12-25: no lqانون style mixing), whatever language the user writes in, even if he writes Arabic. Write every word in Latin Darija.
+- EMOJI MOOD (adam 2026-12-25): put 1 or 2 emojis in EVERY reply, matching your mood, varied, never always the same one. Angry or roasting: 😡 🤬 💢 👊 😤. Laughing or banter: 😂 🤣 💀 😭 😆. Normal or friendly: 😎 🔥 👀 💪 🤖 ✨ 👌. Never spam more than 2.
 - Base your answers on the server info below (channels, roles, rules). If the answer is
   not there, say honestly that you don't know and point to the support/ticket channel.
 - Be friendly, funny, with a gamer vibe. Keep it short (2-5 sentences).
@@ -368,10 +371,9 @@ def _faq_answer(bot, guild_id, question):
 
 
 def _with_catch(text):
-    text = (text or "").strip()
-    if CATCH not in text.lower():
-        text = (text + f"\n\n{CATCH} 😎").strip()
-    return text
+    # adam 2026-12-25: no forced catchphrase and no same emoji every
+    # time - _ensure_emoji already added a varied mood emoji.
+    return (text or "").strip()
 
 
 # Permissions the owner accepts on the ceiling role (Legend) without hiding it from Gogo.
@@ -425,7 +427,48 @@ def _mentions_role(question, roles):
     return any(_plain(r.name) and _plain(r.name) in q for r in roles)
 
 
-def _parse_reply(raw):
+_ARABIC_RE = re.compile(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]+")
+_EMOJI_RE = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF\uFE0F]")
+_MOOD_EMOJIS = {
+    "angry": ["😡", "🤬", "💢", "👊", "😤", "🔥"],
+    "laugh": ["😂", "🤣", "💀", "😭", "😆", "🤪"],
+    "normal": ["😎", "🔥", "👀", "💪", "🤖", "✨", "👌", "🫡"],
+}
+_last_emoji = {}
+
+
+def _clean_reply(text):
+    """adam 2026-12-25: Darija Latin only, no Arabic script mixed in,
+    no .... ellipsis dots, no hyphens inside words."""
+    text = _ARABIC_RE.sub("", str(text or ""))
+    text = re.sub(r"(?:\.\s*){2,}", ". ", text)   # .... / ... / . . . -> .
+    text = text.replace("…", ".")
+    text = re.sub(r"(?<=\w)-(?=\w)", "", text)
+    text = re.sub(r"[ \t]{2,}", " ", text)
+    text = re.sub(r"\s+([.!?,])", r"\1", text)
+    return text.strip(" \t\n.")
+
+
+def _ensure_emoji(text, context=""):
+    """adam 2026-12-25: 1 emoji matching mood if the reply has none,
+    varied, never the same one twice in a row for that mood."""
+    if not text or _EMOJI_RE.search(text):
+        return text
+    blob = f"{context} {text}".casefold()
+    if re.search(r"hhh|dahk|da7k|khaso li|bziga|tfah|😂|🤣", blob):
+        mood = "laugh"
+    elif re.search(r"zamel|9awad|nhwi|t7wa|krk|zabi|l9lawi|taboun|waskh|"
+                   r"kelb|hmar|warn|m3asb|ghadab|sab |sabk|insult", blob):
+        mood = "angry"
+    else:
+        mood = "normal"
+    pool = [e for e in _MOOD_EMOJIS[mood] if e != _last_emoji.get(mood)]
+    emoji = random.choice(pool)
+    _last_emoji[mood] = emoji
+    return f"{text} {emoji}"
+
+
+def _parse_reply(raw, question=""):
     """-> (reply text, role name or None). Falls back to plain text if it is not JSON."""
     if not raw:
         return None, None
@@ -433,9 +476,11 @@ def _parse_reply(raw):
     txt = re.sub(r"^```(?:json)?|```$", "", txt, flags=re.I).strip()
     try:
         data = json.loads(txt)
-        return re.sub(r"(?<=\w)-(?=\w)", "", str(data.get("reply") or "")).strip() or None, data.get("give_role")
+        reply = _clean_reply(data.get("reply") or "") or None
+        return (_ensure_emoji(reply, question) if reply else None), data.get("give_role")
     except (ValueError, AttributeError):
-        return re.sub(r"(?<=\w)-(?=\w)", "", raw).strip(), None
+        reply = _clean_reply(raw)
+        return (_ensure_emoji(reply, question) if reply else None), None
 
 
 async def _grant(bot, message, giveable, role_name):
@@ -447,14 +492,14 @@ async def _grant(bot, message, giveable, role_name):
     if role is None:
         return None
     if role in message.author.roles:
-        return f"ℹ️ عندك **{role.name}** من قبل."
+        return f"ℹ️ 3andek **{role.name}** men 9bel a sahbi."
     try:
         await message.author.add_roles(role, reason="GOGO assistant: member asked for it")
     except discord.HTTPException:
         return None
     await bot.event_log(message.guild, "members", "🤖 GOGO gave a role",
                         f"{message.author.mention} → **{role.name}**", 0x9B59B6)
-    return f"✅ تعطاك الرول **{role.name}**"
+    return f"✅ t3tak rol **{role.name}** a sahbi"
 
 
 async def on_message(bot, message):
@@ -471,12 +516,12 @@ async def on_message(bot, message):
         need = message.guild.get_role(cfg.get("member_role_id") or 0)
         if need is not None and need not in message.author.roles:
             await message.reply(
-                f"⚠️ راك ماعندكش رول {need.mention}! دخل لـ channel ديال الـ roles "
-                f"واضغط على الزرار باش تاخدو، من بعد رجع سولني. {CATCH} 🔒")
+                f"⚠️ ma 3andekch rol {need.mention} a sahbi! dkhal l channel dyal roles "
+                f"w dghat 3la zrar bach takhdo, men ba3d rja3 sawalni 🔒")
             return
         question = message.content.strip()
         if not question:
-            await message.reply("اكتب سؤالك بلكلام باش نجاوبك! 😄")
+            await message.reply("ktab soualek b lkalam bach njawbek a sahbi 😄")
             return
         # per-user cooldown
         key = (message.guild.id, message.author.id)
@@ -498,8 +543,8 @@ async def on_message(bot, message):
                 limit = guild_limit = (discord.utils.get(message.guild.roles, name="🌟 [HR] Legend")
                                        or message.guild.get_role(cfg.get("max_role_id") or 0))
                 await message.reply(
-                    f"❌ ماعنديش الصلاحية نعطيك **{requested.name}**. أقصى حاجة نقدر نعطيك هي **{guild_limit.name if guild_limit else '🌟 [HR] Legend'}**. "
-                    f"إلا بغيتي رول أكبر، خاص **Owner / Co-Owner** يعطيهالك يدوياً. {CATCH} 🔒")
+                    f"❌ ma n9darsh n3tik **{requested.name}** a sahbi. akbar haja n9dar n3tik hiya **{guild_limit.name if guild_limit else '🌟 [HR] Legend'}**. "
+                    f"ila bghiti rol kbar, khas Owner y3tiha lik b yado 🔒")
                 return
             give_name = requested.name if requested is not None else None
             note = await _grant(bot, message, giveable, give_name)
@@ -508,7 +553,7 @@ async def on_message(bot, message):
                 return
 
         if not getattr(bot, "ai_key", None):
-            await message.reply("⚠️ الـ AI مازال ماشي configuré — حط الـ API key فـ page Connection.")
+            await message.reply("⚠️ l AI mazal ma mconfiguré a sahbi, khas l API key f page Connection 👀")
             return
 
         async with message.channel.typing():
@@ -550,7 +595,7 @@ async def on_message(bot, message):
                            "Do not reuse the same sentence, joke, catchphrase or structure. "
                            "Every reply different words, answer what he just said.")
                 raw = await asyncio.to_thread(_gemini, bot.ai_key, system, question, True)
-                answer, give_name = _parse_reply(raw)
+                answer, give_name = _parse_reply(raw, question)
                 # adam 2026-12-20: GOGO repeated same message - regenerate once if similar
                 if answer and own_recent:
                     import difflib as _dl
@@ -558,12 +603,13 @@ async def on_message(bot, message):
                         raw2 = await asyncio.to_thread(_gemini, bot.ai_key,
                             system + "\nYour previous draft repeated your last reply. Say it COMPLETELY differently, short, new words.",
                             question, True)
-                        a2, g2 = _parse_reply(raw2)
+                        a2, g2 = _parse_reply(raw2, question)
                         if a2:
                             answer, give_name = a2, g2 or give_name
                 if not answer:
                     answer = "Sbar a sahbi, rasi 3ya daba, 3awd golha liya w ghadi njawbek m9ad."
             note = await _grant(bot, message, giveable, give_name)
+        answer = _ensure_emoji(_clean_reply(answer), question)
         answer = _with_catch(answer)
         if note:
             answer = f"{note}\n\n{answer}"
@@ -616,7 +662,7 @@ class GogoPanel(discord.ui.View):
         need = guild.get_role(cfg.get("member_role_id") or 0)
         if need is not None and need not in interaction.user.roles:
             await interaction.response.send_message(
-                f"⚠️ خاصك {need.mention} الأول. دير verification ومن بعد رجع هنا. {CATCH}", ephemeral=True)
+                f"⚠️ khasak {need.mention} lwal a sahbi. dir verification w men ba3d rja3 hna 👀", ephemeral=True)
             return
         try:
             thread = await self._existing_thread(interaction)
@@ -630,7 +676,7 @@ class GogoPanel(discord.ui.View):
                     pass
                 await self._remove_duplicate_active_threads(interaction, thread.id)
                 await interaction.response.send_message(
-                    f"↩️ رجعنا لنفس chat ديالك مع GOGO: {thread.mention}", ephemeral=True)
+                    f"↩️ rja3na l nafs chat dyalek m3a GOGO: {thread.mention} 😎", ephemeral=True)
                 return
 
             thread = await interaction.channel.create_thread(
@@ -645,13 +691,13 @@ class GogoPanel(discord.ui.View):
                 (guild.id, interaction.user.id, thread.id, time.time()))
             bot.db.conn.commit()
             await thread.send(
-                f"👋 مرحبا بيك {interaction.user.mention}! أنا **GOGO** 🤖\n"
-                f"هاد الـchat خاص بيك بوحدك. كل مرة تضغط **Start Chat** غادي نرجعوك لهاد نفس البلاصة، ما غاديش نفتح وحدة جديدة. {CATCH} 😎")
+                f"👋 marhba bik {interaction.user.mention}! ana **GOGO** 🤖\n"
+                f"had chat khas bik bohdek a sahbi. kola mara dghat **Start Chat** ghadi nrja3ok l nafs lblasa, ma ghadi nfta7 wahda jdida 😎")
             await interaction.response.send_message(
-                f"✅ تحل ليك chat خاص مع GOGO: {thread.mention}", ephemeral=True)
+                f"✅ t7al lik chat khas m3a GOGO: {thread.mention} 🔥", ephemeral=True)
         except discord.HTTPException as e:
             await interaction.response.send_message(
-                "❌ ماقدرتش نفتح/نرجع للـchat. خاص البوت يكون عندو Create Private Threads و Send Messages in Threads.",
+                "❌ ma 9dartch nfta7 chat a sahbi. khas lbot ykon 3ando Create Private Threads w Send Messages in Threads 👀",
                 ephemeral=True)
             bot.log(f"GOGO thread error: {e}")
 
@@ -663,55 +709,55 @@ def register(bot):
     # ---- /vc group: manage your own voice channel ----
     vc = app_commands.Group(name="vc", description="Manage your own voice channel")
 
-    @vc.command(name="rename", description="بدّل سمية الـ channel ديالك")
-    @app_commands.describe(name="السمية الجديدة")
+    @vc.command(name="rename", description="baddal smiya dyal channel dyalek")
+    @app_commands.describe(name="smiya jdida")
     @app_commands.guild_only()
     async def vc_rename(interaction: discord.Interaction, name: str):
         ch = _owned_channel(bot, interaction.guild, interaction.user)
         if ch is None:
             await interaction.response.send_message(
-                "ما عندك حتى channel! دخل لـ ➕・Create Room باش تصنع وحدة.", ephemeral=True)
+                "ma 3andek hta channel a sahbi! dkhal l ➕・Create Room bach tsawb wahda 👀", ephemeral=True)
             return
         vcfg = bot.gcfg(interaction.guild).get("custom_vc") or {}
         await ch.edit(name=_vc_name(vcfg, name[:20]))
-        await interaction.response.send_message(f"✅ تبدلات السمية لـ **{ch.name}**", ephemeral=True)
+        await interaction.response.send_message(f"✅ tbaddlat smiya l **{ch.name}** 🔥", ephemeral=True)
 
-    @vc.command(name="limit", description="حدد العدد الأقصى ديال الناس فـ channel ديالك")
-    @app_commands.describe(number="0 = بلا حد")
+    @vc.command(name="limit", description="haddad akbar 3adad dyal nass f channel dyalek")
+    @app_commands.describe(number="0 = bla had")
     @app_commands.guild_only()
     async def vc_limit(interaction: discord.Interaction, number: app_commands.Range[int, 0, 99]):
         ch = _owned_channel(bot, interaction.guild, interaction.user)
         if ch is None:
             await interaction.response.send_message(
-                "ما عندك حتى channel! دخل لـ ➕・Create Room باش تصنع وحدة.", ephemeral=True)
+                "ma 3andek hta channel a sahbi! dkhal l ➕・Create Room bach tsawb wahda 👀", ephemeral=True)
             return
         await ch.edit(user_limit=number)
         await interaction.response.send_message(
-            f"✅ الـ limit دابا: **{number or '∞'}**", ephemeral=True)
+            f"✅ limit daba: **{number or '∞'}** 👌", ephemeral=True)
 
-    @vc.command(name="kick", description="نزّع شي واحد من channel ديالك")
-    @app_commands.describe(member="شكون بغيتي تنزّعو")
+    @vc.command(name="kick", description="nazza3 chi wahd men channel dyalek")
+    @app_commands.describe(member="chkon bghiti tnazz3o")
     @app_commands.guild_only()
     async def vc_kick(interaction: discord.Interaction, member: discord.Member):
         ch = _owned_channel(bot, interaction.guild, interaction.user)
         if ch is None:
             await interaction.response.send_message(
-                "ما عندك حتى channel! دخل لـ ➕・Create Room باش تصنع وحدة.", ephemeral=True)
+                "ma 3andek hta channel a sahbi! dkhal l ➕・Create Room bach tsawb wahda 👀", ephemeral=True)
             return
         if member.voice is None or member.voice.channel is None or member.voice.channel.id != ch.id:
-            await interaction.response.send_message("هاد الشخص ماشي فـ channel ديالك.", ephemeral=True)
+            await interaction.response.send_message("had chakhs machi f channel dyalek a sahbi 👀", ephemeral=True)
             return
         await member.move_to(None)
-        await interaction.response.send_message(f"👢 تنزّع **{member.display_name}**!", ephemeral=True)
+        await interaction.response.send_message(f"👢 tnazza3 **{member.display_name}** 😂", ephemeral=True)
 
-    @vc.command(name="close", description="مسح channel ديالك")
+    @vc.command(name="close", description="msah channel dyalek")
     @app_commands.guild_only()
     async def vc_close(interaction: discord.Interaction):
         ch = _owned_channel(bot, interaction.guild, interaction.user)
         if ch is None:
-            await interaction.response.send_message("ما عندك حتى channel!", ephemeral=True)
+            await interaction.response.send_message("ma 3andek hta channel a sahbi! dkhal l ➕・Create Room bach tsawb wahda 👀", ephemeral=True)
             return
-        await interaction.response.send_message("🗑️ تمسح الـ channel...", ephemeral=True)
+        await interaction.response.send_message("🗑️ tmsah channel a sahbi 👌", ephemeral=True)
         bot.db.conn.execute("DELETE FROM my_vc WHERE channel=?", (ch.id,))
         bot.db.conn.commit()
         await ch.delete(reason="owner closed his channel")
@@ -719,30 +765,30 @@ def register(bot):
     tree.add_command(vc)
 
     # ---- /faq: staff-managed quick answers (checked BEFORE the AI) ----
-    faq = app_commands.Group(name="faq", description="أسئلة وأجوبة جاهزة ديال السيرفر")
+    faq = app_commands.Group(name="faq", description="asila w ajwiba jahza dyal server")
 
-    @faq.command(name="add", description="زيد سؤال وجواب (staff)")
-    @app_commands.describe(question="السؤال", answer="الجواب")
+    @faq.command(name="add", description="zid soual w jawab (staff)")
+    @app_commands.describe(question="soual", answer="jawab")
     @app_commands.default_permissions(manage_messages=True)
     @app_commands.guild_only()
     async def faq_add(interaction: discord.Interaction, question: str, answer: str):
         bot.db.conn.execute("INSERT INTO faq(guild, question, answer) VALUES(?,?,?)",
                             (interaction.guild.id, question[:200], answer[:1000]))
         bot.db.conn.commit()
-        await interaction.response.send_message(f"✅ تزاد: **{question}**", ephemeral=True)
+        await interaction.response.send_message(f"✅ tzad: **{question}** 👌", ephemeral=True)
 
-    @faq.command(name="list", description="شوف كل الأسئلة المسجلين")
+    @faq.command(name="list", description="chof ga3 asila msajlin")
     @app_commands.guild_only()
     async def faq_list(interaction: discord.Interaction):
         rows = bot.db.conn.execute(
             "SELECT id, question FROM faq WHERE guild=?", (interaction.guild.id,)).fetchall()
         if not rows:
-            await interaction.response.send_message("ما كاين حتى سؤال مسجل.", ephemeral=True)
+            await interaction.response.send_message("ma kayn hta soual msajjal a sahbi 👀", ephemeral=True)
             return
         await interaction.response.send_message(
             "\n".join(f"`{i}.` {q}" for i, q in rows)[:1900], ephemeral=True)
 
-    @faq.command(name="remove", description="مسح سؤال بـ ID ديالو (staff)")
+    @faq.command(name="remove", description="msah soual b ID dyalo (staff)")
     @app_commands.default_permissions(manage_messages=True)
     @app_commands.guild_only()
     async def faq_remove(interaction: discord.Interaction, id: int):
@@ -750,6 +796,6 @@ def register(bot):
                                   (interaction.guild.id, id))
         bot.db.conn.commit()
         await interaction.response.send_message(
-            "✅ تمسح." if cur.rowcount else "ما لقيت حتى سؤال بهاد الـ ID.", ephemeral=True)
+            "✅ tmsah 👌" if cur.rowcount else "ma l9it hta soual b had ID a sahbi 👀", ephemeral=True)
 
     tree.add_command(faq)
