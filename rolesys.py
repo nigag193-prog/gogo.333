@@ -697,14 +697,9 @@ async def warn_appeal_check(bot, message, guild, member):
     import random as _rnd
     cfg = bot.config.setdefault(str(guild.id), {}).setdefault("ownertools", {})
     now = time.time()
-    last_try = float(cfg.get("appeal_last", {}).get(str(member.id), 0) or 0)
-    if now - last_try < _APPEAL_COOLDOWN:
-        await message.channel.send(
-            f"🤖 {member.mention} sbar chwiya a sahbi, yallah chft "
-            "lwarn dyalek daba. 3awd golha liya men ba3d sa3a.")
-        return True
     row = bot.db.conn.execute(
-        "SELECT id FROM warns WHERE guild=? AND user=? ORDER BY id DESC LIMIT 1",
+        "SELECT id, reason FROM warns WHERE guild=? AND user=? "
+        "ORDER BY id DESC LIMIT 1",
         (guild.id, member.id)).fetchone()
     insults = cfg.get("insults", {}).get(str(member.id), [])
     if not row or not insults:
@@ -712,6 +707,21 @@ async def warn_appeal_check(bot, message, guild, member):
         # not trigger an appeal reply or burn the cooldown.
         return False
     warn_id = int(row[0])
+    # The recorded insult must belong to THIS warn. Owner direct warns,
+    # SmartMod and text warns record no insult, so rechecking the last
+    # recorded one would judge a stale insult from an older cycle.
+    entry = next((e for e in reversed(insults)
+                  if isinstance(e, dict) and e.get("w") == warn_id), None)
+    legacy = insults[-1] if isinstance(insults[-1], str) else None
+    if entry is None and not (legacy is not None
+                              and str(row[1] or "").startswith("insulting")):
+        return False
+    last_try = float(cfg.get("appeal_last", {}).get(str(member.id), 0) or 0)
+    if now - last_try < _APPEAL_COOLDOWN:
+        await message.channel.send(
+            f"🤖 {member.mention} sbar chwiya a sahbi, yallah chft "
+            "lwarn dyalek daba. 3awd golha liya men ba3d sa3a.")
+        return True
     done = cfg.setdefault("appeal_done", {}).setdefault(str(member.id), [])
     if warn_id in done:
         await message.channel.send(_rnd.choice([
@@ -723,7 +733,7 @@ async def warn_appeal_check(bot, message, guild, member):
         return True
     cfg.setdefault("appeal_last", {})[str(member.id)] = now
     bot.persist()
-    last = str(insults[-1])
+    last = str(entry.get("t") or "") if entry is not None else legacy
     target = await _recheck_last_insult(bot, message, last)
     if target == "unknown":
         # AI down: neither clear nor consume the appeal, try later.
@@ -750,7 +760,10 @@ async def warn_appeal_check(bot, message, guild, member):
     # GOGO was wrong: remove exactly this warn, pay compensation.
     bot.db.conn.execute("DELETE FROM warns WHERE id=?", (warn_id,))
     bot.db.conn.commit()
-    insults.pop()
+    if entry is not None:
+        insults.remove(entry)
+    else:
+        insults.pop()
     doors.cool_anger(bot, guild)
     count = _warn_count(bot, guild, member.id)
     if count == 2:
@@ -976,8 +989,6 @@ async def _anti_insult_locked(bot, message, guild, member, forced=None):
     try:
         cfg = bot.config.setdefault(str(guild.id), {}).setdefault("ownertools", {})
         rec = cfg.setdefault("insults", {}).setdefault(str(member.id), [])
-        rec.append((message.content or "")[:80])
-        del rec[:-3]
         # 8: fake apology - insult within 1h after apologising = double
         fake = cfg.get("last_apology", {}).get(str(member.id), 0)
         if fake and time.time() - fake < 3600:
@@ -985,6 +996,14 @@ async def _anti_insult_locked(bot, message, guild, member, forced=None):
             await message.channel.send(
                 f"🤖 {member.mention} kdabti 3liya a zamel, smaha dyalek "
                 "ma b9atch kat-swa. Warn double!")
+        # Tag the insult with its warn id (the double warn when fake)
+        # so Bab smah rechecks the insult of that exact warn only.
+        _row = bot.db.conn.execute(
+            "SELECT id FROM warns WHERE guild=? AND user=? "
+            "ORDER BY id DESC LIMIT 1", (guild.id, member.id)).fetchone()
+        rec.append({"t": (message.content or "")[:80],
+                    "w": int(_row[0]) if _row else None})
+        del rec[:-3]
         bot.persist()
     except Exception:
         pass

@@ -1840,15 +1840,25 @@ async def _direct_warn(bot, message, text):
     if not is_owner(message.guild, message.author):
         return False
     low = re.sub(r"<@!?\d+>", " ", text or "").casefold()
-    low = re.sub(r"\s+", " ", low).strip(" .,!?")
+    low = re.sub(r"\s+", " ", low).strip(" .,!?؟")
     if re.search(r"\b(hayid|hayd|msah|remove|bla|ma\s+twarni|chhal|wach|3lach)\b", low):
         return False
-    if not re.match(r"^(?:3ti\w*|a3ti\w*|dir|zid)?\s*(?:lih|l)?\s*"
-                    r"(?:warn|warni|تحذير|وارن)\b", low):
+    # adam writes it every way: warnih / warnia / waaarn, sift warn,
+    # and the same order in Arabic script. Normalise the warn word
+    # itself (but not the noun "warning") instead of patching phrases.
+    if not low.startswith("warning"):
+        low = re.sub(r"\bwa+r+n\w*\b", "warn", low)
+    if not re.match(r"^(?:(?:3ti|a3ti|dir|zid|sift|sayft|"
+                    r"عطي|اعطي|دير|زيد|صيفط|سيفط)\w*\s+)?"
+                    r"(?:lih|l|ليه|ل)?\s*"
+                    r"(?:warn|تحذير|وارن)\b", low):
         return False
     g = message.guild
-    targets = [m for m in (message.mentions or [])
-               if m.id not in (bot.user.id, message.author.id)]
+    targets = []
+    for m in (message.mentions or []):
+        if m.id not in (bot.user.id, message.author.id) \
+                and all(m.id != t.id for t in targets):
+            targets.append(m)
     if not targets:
         ref = getattr(getattr(message, "reference", None), "resolved", None)
         author = getattr(ref, "author", None)
@@ -1860,7 +1870,7 @@ async def _direct_warn(bot, message, text):
         return True
     import rolesys
     out = []
-    for m in targets[:5]:
+    for m in targets:
         member = g.get_member(m.id) or m
         if (getattr(member, "bot", False) or member.id == g.owner_id
                 or member.id in owner_ids(g)
@@ -1874,7 +1884,17 @@ async def _direct_warn(bot, message, text):
                        "ma dazch, chof role dyal GOGO fou9 roles dyalo.")
         else:
             out.append(f"Sf, {member.mention} khda **Warn {min(n, 3)}/3** ✅")
-    await message.reply("\n".join(out)[:1900], allowed_mentions=NO_PINGS)
+    # Every tagged member is warned and named: chunk the reply instead
+    # of truncating it (a silent partial order is what adam hates).
+    chunk = ""
+    for line in out:
+        if chunk and len(chunk) + 1 + len(line) > 1900:
+            await message.reply(chunk, allowed_mentions=NO_PINGS)
+            chunk = line
+        else:
+            chunk = f"{chunk}\n{line}" if chunk else line
+    if chunk:
+        await message.reply(chunk, allowed_mentions=NO_PINGS)
     return True
 
 
