@@ -473,7 +473,7 @@ async def _channel_executor(guild, action, target_id):
     for delay in (1.5, 3.0):
         await asyncio.sleep(delay)
         try:
-            async for e in guild.audit_logs(limit=8, action=action):
+            async for e in guild.audit_logs(limit=25, action=action):
                 if (datetime.now(timezone.utc) - e.created_at).total_seconds() > 30:
                     break
                 if getattr(e.target, "id", None) == target_id:
@@ -506,20 +506,181 @@ def _remap_channel_id(obj, old_id, new_id):
     return changed
 
 
+# adam 2026-12-26: ANY member (small or big role) who deletes a channel
+# or a role: FIRST delete already triggers - all his roles removed, then
+# kicked, and the channel/role recreated exactly. Owner/Founder/bot exempt.
+_chan_snap = {}    # guild_id -> {channel_id: dict}
+_role_snap = {}    # guild_id -> {role_id: dict}
+_nuke_locks = {}
+_nuke_done = {}    # (guild_id, user_id) -> monotonic ts, punish once per burst
+
+def _snap_channel(ch):
+    try:
+        ows = []
+        for target, ow in (getattr(ch, "overwrites", {}) or {}).items():
+            allow, deny = ow.pair()
+            ows.append({"type": "role" if isinstance(target, discord.Role) else "member",
+                        "id": target.id, "name": target.name,
+                        "allow": allow.value, "deny": deny.value})
+        _chan_snap.setdefault(ch.guild.id, {})[ch.id] = {
+            "id": ch.id, "name": ch.name, "type": ch.type.name,
+            "position": ch.position, "category": getattr(ch, "category_id", None),
+            "overwrites": ows, "topic": getattr(ch, "topic", None),
+            "nsfw": bool(getattr(ch, "nsfw", False)),
+            "slowmode": getattr(ch, "slowmode_delay", 0) or 0,
+            "bitrate": getattr(ch, "bitrate", None),
+            "user_limit": getattr(ch, "user_limit", 0) or 0}
+    except Exception:
+        pass
+
+def _snap_role(role):
+    try:
+        if role.is_default() or role.managed:
+            return
+        _role_snap.setdefault(role.guild.id, {})[role.id] = {
+            "id": role.id, "name": role.name, "color": role.color.value,
+            "hoist": role.hoist, "mentionable": role.mentionable,
+            "permissions": role.permissions.value, "position": role.position,
+            "members": [m.id for m in role.members]}
+    except Exception:
+        pass
+
+def snapshot_all(guild):
+    for ch in guild.channels:
+        _snap_channel(ch)
+    for r in guild.roles:
+        _snap_role(r)
+
+async def _strip_and_kick(bot, guild, who, what):
+    """Remove every role we can, then kick. Once per burst (race-safe)."""
+    key = (guild.id, who.id)
+    lock = _nuke_locks.setdefault(key, asyncio.Lock())
+    async with lock:
+        if time.monotonic() - _nuke_done.get(key, -999) < 120:
+            return "already stripped+kicked"
+        _nuke_done[key] = time.monotonic()
+        member = guild.get_member(who.id)
+        removed = 0
+        if member is not None:
+            roles = [r for r in member.roles if not r.is_default()
+                     and not r.managed and r < guild.me.top_role]
+            if roles:
+                try:
+                    await member.remove_roles(*roles, reason=f"channel/role guard: deleted {what}")
+                    removed = len(roles)
+                except discord.HTTPException as e:
+                    bot.log(f"[guard] strip {who} failed: {e}")
+        try:
+            await guild.kick(who, reason=f"channel/role guard: deleted {what}")
+            return f"thaydo lih {removed} roles w tkika"
+        except discord.HTTPException as e:
+            return f"thaydo lih {removed} roles, kick ma khdamch ({e}), role dyali khas ykon fou9 dyalo"
+
+async def role_delete_guard(bot, role):
+    """Deleted role comes back exactly + members get it back, deleter
+    stripped+kicked on FIRST delete. Owner/Founder/bot exempt."""
+    guild = role.guild
+    if not _enabled(bot, guild.id) or role.is_default() or role.managed:
+        return
+    snap = _role_snap.get(guild.id, {}).get(role.id) or {
+        "name": role.name, "color": role.color.value, "hoist": role.hoist,
+        "mentionable": role.mentionable, "permissions": role.permissions.value,
+        "position": role.position, "members": [m.id for m in role.members]}
+    who = await _channel_executor(guild, discord.AuditLogAction.role_delete, role.id)
+    if who is None or _channel_allowed(bot, guild, who):
+        _role_snap.get(guild.id, {}).pop(role.id, None)
+        return
+    punish = await _strip_and_kick(bot, guild, who, f"role {role.name}")
+    result = ""
+    try:
+        new = await guild.create_role(
+            name=snap["name"], colour=discord.Colour(snap["color"]),
+            hoist=snap["hoist"], mentionable=snap["mentionable"],
+            permissions=discord.Permissions(snap["permissions"]),
+            reason=f"role guard: {who} deleted it")
+        try:
+            await new.edit(position=max(1, min(snap["position"],
+                                               guild.me.top_role.position - 1)),
+                           reason="role guard: position")
+        except discord.HTTPException:
+            pass
+        # channel overwrites that pointed at the old role
+        for cid, cs in list(_chan_snap.get(guild.id, {}).items()):
+            for o in cs.get("overwrites", []):
+                if o["type"] == "role" and o["id"] == role.id:
+                    ch = guild.get_channel(cid)
+                    if ch is not None:
+                        try:
+                            await ch.set_permissions(
+                                new, overwrite=discord.PermissionOverwrite.from_pair(
+                                    discord.Permissions(o["allow"]),
+                                    discord.Permissions(o["deny"])),
+                                reason="role guard: overwrites")
+                        except discord.HTTPException:
+                            pass
+                    o["id"] = new.id
+        given = 0
+        for uid in snap.get("members", []):
+            m = guild.get_member(uid)
+            if m is not None and m.id != who.id:
+                try:
+                    await m.add_roles(new, reason="role guard: give back")
+                    given += 1
+                except discord.HTTPException:
+                    pass
+        cfg = bot.config.get(str(guild.id))
+        if isinstance(cfg, dict) and _remap_channel_id(cfg, role.id, new.id):
+            bot.persist()
+        _role_snap.setdefault(guild.id, {})[new.id] = dict(snap, id=new.id)
+        _role_snap[guild.id].pop(role.id, None)
+        result = f"role rja3 bhal ma kan, t3ta l {given} members"
+    except discord.HTTPException as e:
+        result = f"ma 9dartch n-rja3 role ({e})"
+    bot.log(f"[roleguard] {who} deleted role {role.name}: {punish}; {result}")
+    try:
+        await bot.event_log(guild, "mod", "🛡️ Role guard",
+                            f"{who.mention} msa7 role **{role.name}**. {punish}. {result}",
+                            0xE74C3C)
+    except Exception:
+        pass
+
+
 async def channel_delete_guard(bot, ch):
     """Deleted channel comes back by itself unless Owner/Founder/bot did it."""
     guild = ch.guild
     if not _enabled(bot, guild.id):
         return
+    snap = _chan_snap.get(guild.id, {}).get(ch.id)
     who = await _channel_executor(guild, discord.AuditLogAction.channel_delete, ch.id)
     if who is None or _channel_allowed(bot, guild, who):
+        _chan_snap.get(guild.id, {}).pop(ch.id, None)
         return
+    punish = await _strip_and_kick(bot, guild, who, f"channel #{ch.name}")
     try:
         new = await ch.clone(reason=f"channel guard: {who} deleted it")
+        # clone copies name/topic/overwrites/category/slowmode/nsfw;
+        # position and category children need putting back explicitly
+        try:
+            await new.edit(position=ch.position, reason="channel guard: position")
+        except discord.HTTPException:
+            pass
+        if snap and snap["type"] == "category":
+            for cid, cs in list(_chan_snap.get(guild.id, {}).items()):
+                if cs.get("category") == ch.id:
+                    child = guild.get_channel(cid)
+                    if child is not None:
+                        try:
+                            await child.edit(category=new,
+                                             reason="channel guard: category back")
+                        except discord.HTTPException:
+                            pass
+                    cs["category"] = new.id
+        _chan_snap.setdefault(guild.id, {})[new.id] = dict(snap or {}, id=new.id) if snap else {}
+        _chan_snap[guild.id].pop(ch.id, None)
         cfg = bot.config.get(str(guild.id))
         if isinstance(cfg, dict) and _remap_channel_id(cfg, ch.id, new.id):
             bot.persist()
-        result = f"rja3to: {new.mention}"
+        result = f"rja3to: {new.mention}. {punish}"
     except discord.HTTPException as e:
         result = f"ma 9dartch n-rja3o ({e})"
     bot.log(f"[channelguard] {who} deleted #{ch.name}: {result}")
@@ -821,19 +982,24 @@ def register(bot):
 
     # --- anti-nuke listeners --------------------------------------------------------
     async def ch_delete(ch):
-        await _record(bot, ch.guild, "channel_delete", ch.id)
         await channel_delete_guard(bot, ch)
 
     async def ch_update(before, after):
+        _snap_channel(after)
         await channel_update_guard(bot, before, after)
 
     async def ch_create(ch):
+        _snap_channel(ch)
         await _record(bot, ch.guild, "channel_create", ch.id)
 
     async def role_delete(role):
-        await _record(bot, role.guild, "role_delete", role.id)
+        await role_delete_guard(bot, role)
+
+    async def role_update(before, after):
+        _snap_role(after)
 
     async def role_create(role):
+        _snap_role(role)
         await _record(bot, role.guild, "role_create", role.id)
 
     async def member_ban(guild, user):
@@ -847,6 +1013,8 @@ def register(bot):
         await staff_watch(bot, member.guild, who, "kick")
 
     async def role_guard(before, after):
+        for r in list(before.roles) + list(after.roles):
+            _snap_role(r)          # keep role->members snapshot fresh
         guild = after.guild
         cfg = bot.config.get(str(guild.id))
         prot = set((cfg or {}).get("protected_roles") or []) if isinstance(cfg, dict) else set()
@@ -874,7 +1042,7 @@ def register(bot):
     for name, fn in (("on_member_update", role_guard), ("on_guild_channel_delete", ch_delete), ("on_guild_channel_create", ch_create),
                      ("on_guild_role_delete", role_delete), ("on_guild_role_create", role_create),
                      ("on_member_ban", member_ban), ("on_member_remove", member_remove),
-                     ("on_guild_channel_update", ch_update)):
+                     ("on_guild_channel_update", ch_update), ("on_guild_role_update", role_update)):
         _hook(bot, name, fn)
 
     # --- daily automatic backup ---------------------------------------------------
@@ -901,6 +1069,8 @@ def register(bot):
 
     async def on_ready():
         await original_on_ready()
+        for g in bot.guilds:
+            snapshot_all(g)
         if not started["v"]:
             started["v"] = True
             asyncio.create_task(backup_loop())
