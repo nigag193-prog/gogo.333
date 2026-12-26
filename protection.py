@@ -28,6 +28,7 @@ Server Members intent. Its role must be ABOVE the roles it has to manage.
 import asyncio
 import json
 import os
+import random
 import re
 import time
 from collections import defaultdict, deque
@@ -557,17 +558,50 @@ def snapshot_all(guild):
     for r in guild.roles:
         _snap_role(r)
 
-async def _strip_and_kick(bot, guild, who, what):
-    """Remove every role we can, then kick. Once per burst (race-safe)."""
+_FIRST_LINES = [
+    "thaydo lik roles kamlin a sahbi, hadi mara lwla bla kick, ila 3awdti ghadi ttkika 😡",
+    "roles mchaw lik kamlin, had lmera gha indar, tani mera kick nichan 🤬",
+    "msahti w rja3 dakchi, roles thaydo lik, 3awdha w ghadi tkhroj mn server 👊",
+    "hadi lwla a zamel, roles thaydo w ma kayn kick, ila rja3ti tmsah ghadi ttkika 💢",
+]
+_SECOND_LINES = [
+    "3awdtiha a sahbi w ana 3andi dakira, roles thaydo w tkikiti 😡",
+    "golt lik tani mera kick, ha nta khrajti, dakira dyali ma katnsach 🤬",
+    "rja3o lik roles w 3awdti tmsah, safi kick nichan 👊",
+    "mara lwla samahna lik bla kick, hadi tanya w salina m3ak 💢",
+]
+
+def _delete_history(bot, guild):
+    cfg = bot.config.setdefault(str(guild.id), {})
+    return cfg.setdefault("delete_guard_history", {})
+
+async def _delete_punish(bot, guild, who, what):
+    """adam 2026-12-26: first delete incident = strip all roles, NO kick.
+    Memory persisted in config. Same burst (<120s) counts once.
+    Later incident (roles regained) = strip + kick."""
     key = (guild.id, who.id)
     lock = _nuke_locks.setdefault(key, asyncio.Lock())
     async with lock:
-        if time.monotonic() - _nuke_done.get(key, -999) < 120:
-            return "already stripped+kicked"
-        _nuke_done[key] = time.monotonic()
+        now = time.time()
+        hist = _delete_history(bot, guild)
+        rec = hist.get(str(who.id)) or {"count": 0, "last_ts": 0, "incidents": []}
+        burst = bool(rec.get("last_ts")) and now - float(rec["last_ts"]) < 120
+        if not burst:
+            rec["count"] = int(rec.get("count", 0)) + 1
+            rec["last_ts"] = now
+            rec.setdefault("incidents", []).append({"ts": int(now), "what": what})
+            del rec["incidents"][:-20]
+            hist[str(who.id)] = rec
+            try:
+                bot.persist()
+            except Exception as e:
+                bot.log(f"[guard] history persist failed: {e}")
+        count = int(rec.get("count", 1))
         member = guild.get_member(who.id)
         removed = 0
+        above = False
         if member is not None:
+            above = bool(member.roles and guild.me and member.top_role >= guild.me.top_role)
             roles = [r for r in member.roles if not r.is_default()
                      and not r.managed and r < guild.me.top_role]
             if roles:
@@ -576,15 +610,25 @@ async def _strip_and_kick(bot, guild, who, what):
                     removed = len(roles)
                 except discord.HTTPException as e:
                     bot.log(f"[guard] strip {who} failed: {e}")
+        if count < 2:
+            line = ("ba9i nafs lincident a sahbi, roles thaydo w bla kick, "
+                    "ila 3awdti mora hadchi ghadi ttkika 😡" if burst
+                    else random.choice(_FIRST_LINES))
+            extra = " Role dyalo fou9 dyali, chi roles ma thaydoch." if above else ""
+            return f"{line} (thaydo {removed} roles, incident {count}){extra}"
         try:
-            await guild.kick(who, reason=f"channel/role guard: deleted {what}")
-            return f"thaydo lih {removed} roles w tkika"
+            await guild.kick(who, reason=f"channel/role guard: repeat delete {what}")
+            return f"{random.choice(_SECOND_LINES)} (thaydo {removed} roles, incident {count})"
         except discord.HTTPException as e:
-            return f"thaydo lih {removed} roles, kick ma khdamch ({e}), role dyali khas ykon fou9 dyalo"
+            return (f"{random.choice(_SECOND_LINES)} Walakin kick ma khdamch ({e}), "
+                    f"role dyali khas ykon fou9 dyalo. (thaydo {removed} roles, incident {count})")
+
+# back compat name
+_strip_and_kick = _delete_punish
 
 async def role_delete_guard(bot, role):
     """Deleted role comes back exactly + members get it back, deleter
-    stripped+kicked on FIRST delete. Only guild owner + GOGO exempt."""
+    stripped on first, kicked on repeat. Only guild owner + GOGO exempt."""
     guild = role.guild
     if not _enabled(bot, guild.id) or role.is_default() or role.managed:
         return
