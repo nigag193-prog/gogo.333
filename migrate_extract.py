@@ -18,8 +18,10 @@ except Exception as e:
     link2 = '/data/DiscordAIBuilder'
     if not os.path.lexists(link2):
         os.symlink('/data', link2)
-if os.path.exists('/data/.env'):
-    shutil.copy('/data/.env', '.env')
-    print('env copied', flush=True)
+for name in ('.env', 'gemini_keys.txt', 'key_assignments.json'):
+    src = os.path.join('/data', name)
+    if os.path.exists(src):
+        shutil.copy(src, name)
+        print('copied', name, flush=True)
 print('data files:', sorted(os.listdir('/data')), flush=True)
 runpy.run_path('run_bot.py', run_name='__main__')
