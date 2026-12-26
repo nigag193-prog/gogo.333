@@ -1053,7 +1053,7 @@ async def _role_guard_core(bot, guild, old_id, name, snap, who, event_ts,
                            had_snap=True, status="found"):
     line, flags = await _punish_or_unknown(bot, guild, who, f"role {name}",
                                            event_ts, status)
-    result, ok = "", False
+    result, ok, new_ch = "", False, None
     for attempt in range(3):
         lock = _recreate_locks.setdefault(guild.id, asyncio.Lock())
         try:
@@ -1229,6 +1229,62 @@ async def _recreate_channel(bot, guild, ch, snap, who):
         reason=why, **kw)
 
 
+async def _repost_panels(bot, guild, old_id, new):
+    """adam 2026-12-26: recreated channel comes back EMPTY - messages do
+    not return, so a deleted #verify lost its Verify me button and new
+    members were stuck. Repost known panels whose saved channel_id was
+    just remapped to this clone (verify / get-rol / assistant), plus
+    tickets by name (its config stores no channel_id). Leaderboard
+    self-heals in invites.refresh_leaderboard. Each failure logged,
+    never blocks the guard."""
+    cfg = bot.config.get(str(guild.id)) if isinstance(
+        getattr(bot, "config", None), dict) else None
+    if not isinstance(cfg, dict) or not hasattr(new, "send"):
+        return
+    name = (getattr(new, "name", "") or "").casefold()
+    def _is(block):
+        cid = (cfg.get(block) or {}).get("channel_id")
+        return cid is not None and str(cid) == str(new.id)
+    # verify: config match, or name fallback when channel_id was never
+    # saved (then save the new id so the gate points here from now on)
+    ver = cfg.get("verification") or {}
+    if ver and (_is("verification") or "verify" in name):
+        try:
+            from modules import VerifyPanel
+            await new.send(
+                ver.get("text") or "Press the button to verify yourself and unlock the server.",
+                view=VerifyPanel(ver.get("button_label") or "Verify me"))
+            if str(ver.get("channel_id")) != str(new.id):
+                ver["channel_id"] = new.id
+                cfg["verification"] = ver
+                bot.persist()
+            bot.log(f"[guard] verify panel reposted in #{new.name}")
+        except Exception as e:
+            bot.log(f"[guard] verify panel repost failed in #{new.name}: {e}")
+    if _is("getrole"):
+        try:
+            import getroles
+            msg = await getroles.post_panel(bot, guild, new)
+            bot.log(f"[guard] get-rol panel repost in #{new.name}: {msg}")
+        except Exception as e:
+            bot.log(f"[guard] get-rol panel repost failed in #{new.name}: {e}")
+    if _is("assistant"):
+        try:
+            import assistant as _asst
+            await new.send("🤖 **GOGO Assistant**\ndghat 3la zrar bach tsawel GOGO nichan a sahbi.\n"
+                           "t9dar hta tktab soualek hna 3adi 😎", view=_asst.GogoPanel())
+            bot.log(f"[guard] Start Chat panel reposted in #{new.name}")
+        except Exception as e:
+            bot.log(f"[guard] Start Chat repost failed in #{new.name}: {e}")
+    if cfg.get("tickets") and "ticket" in name:
+        try:
+            from modules import TicketPanel
+            await new.send("Need help? Press the button to open a private ticket.",
+                           view=TicketPanel())
+            bot.log(f"[guard] ticket panel reposted in #{new.name}")
+        except Exception as e:
+            bot.log(f"[guard] ticket panel repost failed in #{new.name}: {e}")
+
 async def channel_delete_guard(bot, ch):
     """Deleted channel comes back unless guild owner account or GOGO did it."""
     guild = ch.guild
@@ -1338,6 +1394,7 @@ async def _channel_guard_core(bot, guild, ch, old_id, name, position, snap,
                         except Exception:
                             _persist_soon(bot)
                 _snap_persist_soon(immediate=not flags.get("burst"))
+                new_ch = new
                 result = f"rja3to: {new.mention}."
                 if snap and getattr(new.type, "name", None) != snap.get("type"):
                     result += f" (type rja3 {new.type.name} machi {snap.get('type')})"
@@ -1350,6 +1407,8 @@ async def _channel_guard_core(bot, guild, ch, old_id, name, position, snap,
             result = f"ma 9dartch n-rja3o ({e})."
             if attempt < 2:
                 await asyncio.sleep(_RECREATE_BACKOFF[attempt])
+    if ok and new_ch is not None:
+        await _repost_panels(bot, guild, old_id, new_ch)
     await _after_guard(bot, guild, who, f"#{name}", line, flags, result, ok)
 
 

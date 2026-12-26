@@ -201,9 +201,20 @@ def register(bot):
             channel = guild.get_channel(saved.get("channel_id") or 0)
             if channel is None or not saved.get("id"):
                 return
-            msg = await channel.fetch_message(saved["id"])
             rows = _leaderboard(bot, guild.id, limit=10)
             gif = await _leaderboard_image(bot, guild, rows)
+            try:
+                msg = await channel.fetch_message(saved["id"])
+            except discord.NotFound:
+                # channel deleted+recreated by delete guard (channel_id
+                # remapped, message gone): repost instead of dying here
+                msg = await channel.send(file=discord.File(
+                    io.BytesIO(gif), filename="top-inviters.gif"))
+                _cfg(bot, guild.id)["leaderboard_message"] = {
+                    "id": msg.id, "channel_id": channel.id}
+                bot.persist()
+                bot.log(f"[invites] leaderboard reposted in #{channel.name}")
+                return
             await msg.edit(attachments=[discord.File(
                 io.BytesIO(gif), filename="top-inviters.gif")])
             bot.log(f"[invites] leaderboard auto-updated in {guild.name}")
