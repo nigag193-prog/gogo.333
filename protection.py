@@ -466,6 +466,12 @@ _raid_hits = {}
 def _channel_allowed(bot, guild, user):
     return role_remover_allowed(bot, guild, user)
 
+def _delete_exempt(bot, guild, user):
+    # adam 2026-12-26: ONLY guild owner account + GOGO exempt from
+    # channel/role delete guard. Owner/Founder ROLE holders are NOT:
+    # their account could be hacked (mol server bayin, rol owner bayin).
+    return user.id == guild.owner_id or (bot.user and user.id == bot.user.id)
+
 
 async def _channel_executor(guild, action, target_id):
     # audit entries can land late (same lesson as leaderboard protection):
@@ -508,7 +514,7 @@ def _remap_channel_id(obj, old_id, new_id):
 
 # adam 2026-12-26: ANY member (small or big role) who deletes a channel
 # or a role: FIRST delete already triggers - all his roles removed, then
-# kicked, and the channel/role recreated exactly. Owner/Founder/bot exempt.
+# kicked, and the channel/role recreated exactly. Only guild owner account + GOGO exempt, Owner/Founder role NOT.
 _chan_snap = {}    # guild_id -> {channel_id: dict}
 _role_snap = {}    # guild_id -> {role_id: dict}
 _nuke_locks = {}
@@ -578,7 +584,7 @@ async def _strip_and_kick(bot, guild, who, what):
 
 async def role_delete_guard(bot, role):
     """Deleted role comes back exactly + members get it back, deleter
-    stripped+kicked on FIRST delete. Owner/Founder/bot exempt."""
+    stripped+kicked on FIRST delete. Only guild owner + GOGO exempt."""
     guild = role.guild
     if not _enabled(bot, guild.id) or role.is_default() or role.managed:
         return
@@ -587,7 +593,7 @@ async def role_delete_guard(bot, role):
         "mentionable": role.mentionable, "permissions": role.permissions.value,
         "position": role.position, "members": [m.id for m in role.members]}
     who = await _channel_executor(guild, discord.AuditLogAction.role_delete, role.id)
-    if who is None or _channel_allowed(bot, guild, who):
+    if who is None or _delete_exempt(bot, guild, who):
         _role_snap.get(guild.id, {}).pop(role.id, None)
         return
     punish = await _strip_and_kick(bot, guild, who, f"role {role.name}")
@@ -646,13 +652,13 @@ async def role_delete_guard(bot, role):
 
 
 async def channel_delete_guard(bot, ch):
-    """Deleted channel comes back by itself unless Owner/Founder/bot did it."""
+    """Deleted channel comes back unless guild owner account or GOGO did it."""
     guild = ch.guild
     if not _enabled(bot, guild.id):
         return
     snap = _chan_snap.get(guild.id, {}).get(ch.id)
     who = await _channel_executor(guild, discord.AuditLogAction.channel_delete, ch.id)
-    if who is None or _channel_allowed(bot, guild, who):
+    if who is None or _delete_exempt(bot, guild, who):
         _chan_snap.get(guild.id, {}).pop(ch.id, None)
         return
     punish = await _strip_and_kick(bot, guild, who, f"channel #{ch.name}")
