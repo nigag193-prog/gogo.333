@@ -1268,7 +1268,7 @@ async def _repost_panels(bot, guild, old_id, new):
             bot.log(f"[guard] get-rol panel repost in #{new.name}: {msg}")
         except Exception as e:
             bot.log(f"[guard] get-rol panel repost failed in #{new.name}: {e}")
-    if _is("assistant"):
+    if _is("assistant") or "ask-gogo" in name:
         try:
             import assistant as _asst
             await new.send("🤖 **GOGO Assistant**\ndghat 3la zrar bach tsawel GOGO nichan a sahbi.\n"
