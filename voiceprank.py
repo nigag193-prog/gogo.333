@@ -173,6 +173,17 @@ async def prank_now(bot, guild, member, times=5, sounds=2):
             f"dkhalt 3ando w tla9t {played} sawt w khrajt.")
 
 
+async def play_named(bot, guild, names):
+    channel = max(guild.voice_channels, key=lambda c: len([m for m in c.members if not m.bot]), default=None)
+    if channel is None or not [m for m in channel.members if not m.bot]:
+        return "❌ Ma kayn ta wahd f voice daba."
+    played = []
+    for name in names:
+        if await _play(bot, channel, name):
+            played.append(name)
+    return f"🔊 Dkhalt l {channel.name} w tla9t {', '.join(played) or 'walou'}."
+
+
 async def play_all_soundboard(bot, guild, member):
     """adam 2026-12-19: join MY voice and play ALL server soundboard sounds.
     No moving anyone. Returns to /stay home after, or leaves."""

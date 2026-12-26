@@ -1288,6 +1288,13 @@ async def build_steps(bot, message, data, known):
                 return await _vp.play_all_soundboard(bot, g, me)
             steps.append({"desc": f"dkhol 3andek l {me.voice.channel.name} w tla9 ga3 soundboard d server",
                           "confirm": False, "run": run})
+        elif t == "play_sounds":
+            names = [n for n in a.get("names", []) if n in ("tarhib", "majmo3in", "fi9")]
+            async def run(names=names):
+                import voiceprank as _vp
+                return await _vp.play_named(bot, g, names)
+            steps.append({"desc": f"dkhol l voice w tla9 {', '.join(names)} bla ma tmove ta wahd",
+                          "confirm": False, "run": run})
         elif t == "voice_troll":
             in_voice = [m for m in g.members if not m.bot and m.voice and m.voice.channel]
             target = _match_voice_member(in_voice, a.get("name"), a.get("user_id"))
@@ -2012,8 +2019,11 @@ async def owner_command(bot, message, text, in_gogo):
     if _nafs and not follow and not mass and not _ub:
         data, known = {"is_command": True, "reply": "", "actions": [
             {"type": "channel_access", "role": "*", "scope": cid, "send": False} for cid in _ch_ids]}, set()
+    _snd = [n for n in ("tarhib", "majmo3in", "fi9") if n in (text or "").casefold() or (n == "majmo3in" and "mjam3in" in (text or "").casefold())]
+    if _snd and re.search(r"tla9|dkhal|dkhol|sma3", text or "", re.I) and not follow and not mass and not _ub and not _nafs:
+        data, known = {"is_command": True, "reply": "", "actions": [{"type": "play_sounds", "names": _snd}]}, set()
     _sb = bool(re.search(r"soundboard|sondbord|sound bord", text or "", re.I)) and not re.search(r"ma\s+tla9|matla9", text or "", re.I)
-    if _sb and not follow and not mass and not _ub and not _nafs:
+    if _sb and not _snd and not follow and not mass and not _ub and not _nafs:
         data, known = {"is_command": True, "reply": "",
                        "actions": [{"type": "soundboard_all"}]}, set()
     elif follow and not _ub and not _nafs:
