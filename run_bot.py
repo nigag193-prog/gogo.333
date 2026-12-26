@@ -32,6 +32,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import sys
 import threading
 import types
@@ -533,6 +534,31 @@ def save_server_json(guild, bp):
     return path
 
 
+def seed_data_dir():
+    """FadeHost: copy runtime files to DATA_DIR once, never overwrite."""
+    if os.path.abspath(DATA_DIR) == os.path.abspath(HERE):
+        return
+    os.makedirs(DATA_DIR, exist_ok=True)
+    for name in ("data.db", "guild_config.json", "knowledge.db",
+                 "automation.json", "deals_seen.json", "freegames_seen.json",
+                 "live_streamers.json", "smartmod_strikes.json",
+                 "dm_sent.json", "owner_strikes.json", "key_assignments.json"):
+        src, dst = os.path.join(HERE, name), os.path.join(DATA_DIR, name)
+        if os.path.isfile(src) and not os.path.exists(dst):
+            try:
+                shutil.copy2(src, dst); print(f"[data] seeded {name} to DATA_DIR")
+            except OSError as e:
+                print(f"[data] seed {name} failed: {e}")
+    for name in ("sounds", "backups"):
+        src, dst = os.path.join(HERE, name), os.path.join(DATA_DIR, name)
+        if os.path.isdir(src):
+            os.makedirs(dst, exist_ok=True)
+            for f in os.listdir(src):
+                s, d = os.path.join(src, f), os.path.join(dst, f)
+                if os.path.isfile(s) and not os.path.exists(d):
+                    try: shutil.copy2(s, d)
+                    except OSError as e: print(f"[data] seed {name}/{f} failed: {e}")
+
 # ---------------------------------------------------------------- start
 def main():
     # Keep the bot-hosting console clean: discord.py voice/gateway INFO spam
@@ -547,6 +573,7 @@ def main():
         sys.exit(1)
     os.environ["DATA_DIR"] = DATA_DIR
     os.makedirs(DATA_DIR, exist_ok=True)
+    seed_data_dir()
     ensure_config(token)
 
     import modules

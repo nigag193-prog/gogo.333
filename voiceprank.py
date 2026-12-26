@@ -33,8 +33,12 @@ _welcome_pending = set()      # (guild, user) welcome audio in flight
 
 
 def _sound(name):
-    hits = sorted(glob.glob(os.path.join(HERE, "sounds", name + ".*")))
-    return hits[0] if hits else None
+    for base in (os.environ.get("DATA_DIR"), HERE):
+        if base:
+            hits = sorted(glob.glob(os.path.join(base, "sounds", name + ".*")))
+            if hits:
+                return hits[0]
+    return None
 
 
 def _exempt(guild, member):
