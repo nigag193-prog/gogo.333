@@ -2752,7 +2752,8 @@ def register(bot):
             _above = []
             if g.me is not None:
                 _above = [r.name for r in g.roles
-                          if not r.is_default() and r >= g.me.top_role
+                          if not r.is_default() and r > g.me.top_role
+                          and r not in g.me.roles
                           and _perm_names(r.permissions)]
             if _missing or _above:
                 await _alert_owner(
