@@ -170,14 +170,21 @@ def register(bot):
                 bot.log(f"[invites] cannot read invites in {guild.name}: "
                         "give GOGO the Manage Server permission")
 
+    _orig_invite_create = getattr(bot, "on_invite_create", None)
+    _orig_invite_delete = getattr(bot, "on_invite_delete", None)
+
     async def on_invite_create(invite):
         if invite.guild is not None:
             cache.setdefault(invite.guild.id, {})[invite.code] = (
                 invite.uses or 0, invite.inviter.id if invite.inviter else None)
+        if _orig_invite_create is not None:
+            await _orig_invite_create(invite)
 
     async def on_invite_delete(invite):
         if invite.guild is not None:
             cache.get(invite.guild.id, {}).pop(invite.code, None)
+        if _orig_invite_delete is not None:
+            await _orig_invite_delete(invite)
 
     original_on_join = bot.on_member_join
 

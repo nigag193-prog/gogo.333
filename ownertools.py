@@ -415,6 +415,12 @@ def register(bot):
             await interaction.response.send_message(
                 "❌ Ma t9darch t-dir shutup l Owner / Founder wla bot.", ephemeral=True)
             return
+        if interaction.user.id != interaction.guild.owner_id and \
+                user.top_role >= interaction.user.top_role:
+            await interaction.response.send_message(
+                "❌ Ma t9darch t-dir shutup l wahd role dyalo fou9 dyalek wla bhalo.",
+                ephemeral=True)
+            return
         cfg = _cfg(bot, interaction.guild)
         ids = cfg.setdefault("shutup", [])
         if user.id not in ids:
@@ -431,6 +437,12 @@ def register(bot):
     async def unshutup(interaction: discord.Interaction, user: discord.Member):
         if not _can_moderate(interaction):
             await interaction.response.send_message(DENIED, ephemeral=True)
+            return
+        if interaction.user.id != interaction.guild.owner_id and \
+                user.top_role >= interaction.user.top_role:
+            await interaction.response.send_message(
+                "❌ Ma t9darch thayad shutup 3la wahd role dyalo fou9 dyalek wla bhalo.",
+                ephemeral=True)
             return
         cfg = _cfg(bot, interaction.guild)
         ids = cfg.setdefault("shutup", [])

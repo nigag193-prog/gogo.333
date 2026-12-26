@@ -111,7 +111,19 @@ def snapshot(guild):
         ids = [r.id for r in m.roles if not r.is_default() and not r.managed]
         if ids:
             members[str(m.id)] = ids
-    return {"version": 1, "guild_id": guild.id, "guild_name": guild.name,
+    return {"version": 2, "guild_id": guild.id, "guild_name": guild.name,
+            "guild_settings": {
+                "description": getattr(guild, "description", None),
+                "verification_level": getattr(getattr(guild, "verification_level", None), "value", None),
+                "icon": getattr(getattr(guild, "icon", None), "url", None),
+                "banner": getattr(getattr(guild, "banner", None), "url", None)},
+            "emojis": [{"id": e.id, "name": e.name,
+                        "url": getattr(e, "url", None),
+                        "animated": bool(getattr(e, "animated", False))}
+                       for e in getattr(guild, "emojis", [])],
+            "stickers": [{"id": st.id, "name": st.name,
+                          "url": getattr(st, "url", None)}
+                         for st in getattr(guild, "stickers", [])],
             "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "everyone_permissions": guild.default_role.permissions.value,
             "roles": roles, "channels": chans, "members": members}
@@ -351,16 +363,11 @@ def _exempt(bot, guild, user):
 
 
 async def _executor(guild, kind, target_id):
-    await asyncio.sleep(1.2)                                           # let Discord write the audit-log entry
-    try:
-        async for e in guild.audit_logs(limit=8, action=_ACTIONS[kind]):
-            if (datetime.now(timezone.utc) - e.created_at).total_seconds() > 20:
-                break
-            if getattr(e.target, "id", None) == target_id:
-                return e.user
-    except discord.HTTPException:
-        pass
-    return None
+    # paginated shared audit scan (limit=1000): flooding audit entries
+    # cannot push a ban/kick/create entry out of a limit=8 look
+    user, _ts, _status = await _audit_lookup(
+        guild, _ACTIONS[kind], target_id, window=300, delays=(1.2, 3.0))
+    return user
 
 
 async def _punish(bot, guild, user, kind, count):
@@ -436,13 +443,14 @@ async def _role_executor(guild, member, removed_ids):
     for delay in (1.2, 3.0):                                           # the audit-log entry can be late
         await asyncio.sleep(delay)
         try:
-            async for e in guild.audit_logs(limit=10, action=discord.AuditLogAction.member_role_update):
+            async for e in guild.audit_logs(limit=100, action=discord.AuditLogAction.member_role_update):
                 if (datetime.now(timezone.utc) - e.created_at).total_seconds() > 30:
                     break
                 if getattr(e.target, "id", None) != member.id:
                     continue
-                gone = {r.id for r in (getattr(e.before, "roles", None) or [])}
-                if not gone or gone & removed_ids:
+                changed = {r.id for r in (getattr(e.before, "roles", None) or [])}
+                changed |= {r.id for r in (getattr(e.after, "roles", None) or [])}
+                if not changed or changed & removed_ids:
                     return e.user
         except discord.HTTPException:
             return None
@@ -663,7 +671,10 @@ def _missing_perms(guild):
     return [name for name, ok in (("View Audit Log", p.view_audit_log),
                                   ("Manage Channels", p.manage_channels),
                                   ("Manage Roles", p.manage_roles),
-                                  ("Kick Members", p.kick_members)) if not ok]
+                                  ("Kick Members", p.kick_members),
+                                  ("Move Members", getattr(p, "move_members", False)),
+                                  ("Moderate Members", getattr(p, "moderate_members", False)),
+                                  ("Manage Guild", getattr(p, "manage_guild", False))) if not ok]
 
 
 async def _alert_owner(bot, guild, text, key):
@@ -864,6 +875,140 @@ def _delete_history(bot, guild):
     return hist
 
 
+async def _voice_disconnect(bot, guild, member, what):
+    """(disconnected, failed, muted_fallback): adam 2026-12-26 - a
+    deleter sitting in voice gets thrown out of voice too, on the
+    first strip and on the repeat kick, even when his roles are above
+    GOGO and the strip/kick fail. Disconnect also ends screen share
+    and stage speaking. Guild owner + GOGO itself are never
+    disconnected. A failure (no Move Members, hierarchy, race where
+    he already left voice) falls back to server mute (+ stage
+    suppress), is logged and reported, never blocks the punish.
+    Nothing can stop his screen share except the disconnect itself."""
+    if member is None or member.id == guild.owner_id:
+        return False, False, False
+    if getattr(bot, "user", None) is not None and member.id == bot.user.id:
+        return False, False, False
+    if getattr(guild, "me", None) is not None and member.id == guild.me.id:
+        return False, False, False
+    voice = getattr(member, "voice", None)
+    if voice is None or getattr(voice, "channel", None) is None:
+        return False, False, False
+    try:
+        await member.move_to(None, reason=f"channel/role guard: deleted {what}")
+        bot.log(f"[guard] voice disconnected {member} (deleted {what})")
+        return True, False, False
+    except Exception as e:
+        bot.log(f"[guard] voice disconnect {member} failed: {e}")
+        try:
+            kw = {"mute": True}
+            if getattr(voice.channel, "type", None) == discord.ChannelType.stage_voice:
+                kw["suppress"] = True
+            await member.edit(reason=f"channel/role guard: deleted {what}", **kw)
+            bot.log(f"[guard] voice mute fallback on {member}")
+            return False, True, True
+        except Exception as e2:
+            bot.log(f"[guard] voice mute fallback {member} failed: {e2}")
+            return False, True, False
+
+
+async def _timeout_deleter(bot, guild, member, what):
+    """(applied, failed): strip alone leaves @everyone chat/voice, so
+    a 24h timeout makes him unable to write, react, join voice or
+    speak in threads until adam decides. Auto-expires; adam can lift
+    it early. Bots cannot be timed out. A longer existing timeout is
+    kept, never shortened."""
+    if member is None or getattr(member, "bot", False) \
+            or member.id == guild.owner_id:
+        return False, False
+    if getattr(bot, "user", None) is not None and member.id == bot.user.id:
+        return False, False
+    until = getattr(member, "timed_out_until", None)
+    if until is not None and until > datetime.now(timezone.utc) + timedelta(hours=24):
+        return True, False
+    try:
+        await member.timeout(timedelta(hours=24),
+                             reason=f"channel/role guard: deleted {what}")
+        bot.log(f"[guard] timeout 24h on {member} (deleted {what})")
+        return True, False
+    except Exception as e:
+        bot.log(f"[guard] timeout {member} failed: {e}")
+        return False, True
+
+
+async def _remove_from_threads(bot, guild, member, what):
+    """(removed, failed): active threads he is cached as a member of.
+    Archived threads and uncached memberships are not scanned (that
+    would be a fetch per thread during a nuke)."""
+    removed = failed = 0
+    if member is None:
+        return removed, failed
+    for thread in list(getattr(guild, "threads", None) or []):
+        if removed + failed >= 50:
+            break
+        ids = {getattr(m, "id", None)
+               for m in (getattr(thread, "members", None) or [])}
+        if member.id not in ids:
+            continue
+        try:
+            await thread.remove_user(member)
+            removed += 1
+        except Exception as e:
+            failed += 1
+            bot.log(f"[guard] thread remove {member} from {thread} failed: {e}")
+    if removed:
+        bot.log(f"[guard] removed {member} from {removed} thread(s)")
+    return removed, failed
+
+
+async def _dm_deleter(bot, guild, who, what, will_kick, timeout_ok=False):
+    """Tell him what happened and what is next, once per incident,
+    before any kick (after a kick there may be no shared server and
+    the DM cannot land). Closed DMs are logged, never urgent."""
+    if who is None or getattr(who, "bot", False):
+        return False
+    if will_kick:
+        text = (f"🛡️ F **{guild.name}** 3awdti tmsah **{what}** w ana 3andi "
+                f"dakira, roles thaydo lik w ghadi ttkika daba 😡")
+    else:
+        text = (f"🛡️ F **{guild.name}** msahti **{what}**, roles thaydo lik "
+                f"kamlin{' w timeout 24h' if timeout_ok else ''}, hadi mara "
+                f"lwla bla kick 😡 Ila 3awdti tmsah ghadi ttkika, ila ghlat "
+                f"hdar m3a mol server")
+    try:
+        await who.send(text)
+        return True
+    except Exception as e:
+        bot.log(f"[guard] DM to deleter {who} failed: {e}")
+        return False
+
+
+async def _revoke_invites(bot, guild, who, what):
+    """(revoked, failed): on a kick incident his own invites die with
+    him, so he and his alts cannot walk back in on a link he made.
+    Other members' invites are untouched."""
+    revoked = 0
+    try:
+        invites = await guild.invites()
+    except Exception as e:
+        bot.log(f"[guard] invite list failed: {e}")
+        return 0, True
+    failed = False
+    for inv in invites:
+        inviter = getattr(inv, "inviter", None)
+        if inviter is None or inviter.id != who.id:
+            continue
+        try:
+            await inv.delete(reason=f"channel/role guard: deleted {what}")
+            revoked += 1
+        except Exception as e:
+            failed = True
+            bot.log(f"[guard] invite revoke {getattr(inv, 'code', '?')} failed: {e}")
+    if revoked:
+        bot.log(f"[guard] revoked {revoked} invite(s) of {who}")
+    return revoked, failed
+
+
 async def _delete_punish(bot, guild, who, what, event_ts=None):
     """First incident = strip all roles, NO kick. Same burst (<120s
     between deletes) counts once. Later incident = strip + kick. A bot
@@ -930,11 +1075,57 @@ async def _delete_punish(bot, guild, who, what, event_ts=None):
                 except discord.HTTPException as e:
                     strip_failed = True
                     bot.log(f"[guard] strip {who} failed: {e}")
+        voice_out, voice_failed, voice_muted = \
+            await _voice_disconnect(bot, guild, member, what)
+        # timeout + threads once per incident (not per burst delete),
+        # refreshed if a burst keeps going past 10/50 deletes
+        escalate = not burst or rec["burst_n"] in (10, 50)
+        timeout_ok = timeout_failed = False
+        threads_out = threads_failed = 0
+        if escalate:
+            timeout_ok, timeout_failed = \
+                await _timeout_deleter(bot, guild, member, what)
+            threads_out, threads_failed = \
+                await _remove_from_threads(bot, guild, member, what)
+        will_kick = member is not None and \
+            (count >= 2 or getattr(who, "bot", False))
+        dm_sent = False
+        invites_out, invites_failed = 0, False
+        if not burst and member is not None:
+            if will_kick:
+                invites_out, invites_failed = \
+                    await _revoke_invites(bot, guild, who, what)
+            dm_sent = await _dm_deleter(bot, guild, who, what, will_kick,
+                                        timeout_ok)
         flags = {"count": count, "burst": burst, "burst_n": rec["burst_n"],
                  "above": above,
                  "member_missing": member is None, "kick_failed": False,
-                 "strip_failed": strip_failed, "removed": removed}
+                 "strip_failed": strip_failed, "removed": removed,
+                 "voice_disconnected": voice_out,
+                 "voice_disconnect_failed": voice_failed,
+                 "voice_muted_fallback": voice_muted,
+                 "timeout_applied": timeout_ok,
+                 "timeout_failed": timeout_failed,
+                 "threads_removed": threads_out,
+                 "threads_failed": threads_failed,
+                 "dm_sent": dm_sent,
+                 "invites_revoked": invites_out,
+                 "invites_failed": invites_failed}
         extra = " Role dyalo fou9 dyali, chi roles ma thaydoch." if above else ""
+        if voice_out:
+            extra += " Khrajto mn voice."
+        elif voice_muted:
+            extra += " Ma 9dartch nkhrajto mn voice, muteito."
+        elif voice_failed:
+            extra += " Ma 9dartch nkhrajto mn voice."
+        if timeout_ok:
+            extra += " Timeout 24h."
+        elif timeout_failed:
+            extra += " Ma 9dartch ndir lih timeout."
+        if threads_out:
+            extra += f" Khrajto mn {threads_out} thread."
+        if invites_out:
+            extra += f" Msaaht {invites_out} invite dyalo."
         if count < 2 and not getattr(who, "bot", False):
             line = ("ba9i nafs lincident a sahbi, roles thaydo w bla kick, "
                     "ila 3awdti mora hadchi ghadi ttkika 😡" if burst
@@ -988,7 +1179,14 @@ async def _punish_or_unknown(bot, guild, who, what, event_ts, status):
         line += f" Permissions na9sin: {', '.join(missing)}."
     return line, {"count": 0, "burst": False, "above": False, "unknown": True,
                   "member_missing": False, "kick_failed": False,
-                  "strip_failed": False, "removed": 0}
+                  "strip_failed": False, "removed": 0,
+                  "voice_disconnected": False,
+                  "voice_disconnect_failed": False,
+                  "voice_muted_fallback": False,
+                  "timeout_applied": False, "timeout_failed": False,
+                  "threads_removed": 0, "threads_failed": 0,
+                  "dm_sent": False,
+                  "invites_revoked": 0, "invites_failed": False}
 
 
 async def _after_guard(bot, guild, who, what, line, flags, result, ok):
@@ -997,6 +1195,8 @@ async def _after_guard(bot, guild, who, what, line, flags, result, ok):
                      f"{who.mention if who else '?'} msa7 **{what}**. {line} {result}")
     urgent = (not ok or flags.get("unknown") or flags.get("above")
               or flags.get("kick_failed") or flags.get("strip_failed")
+              or flags.get("voice_disconnect_failed")
+              or flags.get("timeout_failed") or flags.get("invites_failed")
               or flags.get("burst_n", 0) in (10, 50))
     if urgent or not flags.get("burst"):
         missing = _missing_perms(guild)
@@ -1474,32 +1674,54 @@ async def reconcile_offline(bot, guild):
 
 
 async def channel_update_guard(bot, before, after):
-    """Renamed / re-permissioned channel is put back unless Owner/Founder."""
+    """Renamed / re-permissioned / moved channel is put back unless
+    guild-owner account or GOGO (Owner/Founder role can be hacked)."""
     guild = after.guild
     if not _enabled(bot, guild.id) or after.id in _own_channel_changes:
         return
-    if (before.name == after.name and getattr(before, "topic", None) == getattr(after, "topic", None)
-            and before.overwrites == after.overwrites):
+    _fields = ("name", "topic", "nsfw", "slowmode_delay", "bitrate",
+               "user_limit", "position", "category_id")
+    if before.overwrites == after.overwrites and all(
+            getattr(before, f, None) == getattr(after, f, None) for f in _fields):
         return
-    who = await _channel_executor(guild, discord.AuditLogAction.channel_update, after.id, window=30)
-    if who is None or _channel_allowed(bot, guild, who):
+    who = None
+    for _act_name in ("channel_update", "overwrite_create",
+                      "overwrite_update", "overwrite_delete"):
+        _act = getattr(discord.AuditLogAction, _act_name, None)
+        if _act is None:
+            continue
+        who = await _channel_executor(guild, _act, after.id, window=60)
+        if who is not None:
+            break
+    if who is not None and _delete_exempt(bot, guild, who):
         return
+    # unknown executor: revert anyway, change itself is evidence;
+    # guild-owner edit with missing audit entry would revert too,
+    # View Audit Log is mandatory (self-check alerts adam)
     _own_channel_changes.add(after.id)
     try:
-        await after.edit(name=before.name, topic=getattr(before, "topic", None),
-                         overwrites=before.overwrites,
-                         reason=f"channel guard: {who} changed it")
+        kw = {"name": before.name, "overwrites": before.overwrites,
+              "position": before.position}
+        for f in ("topic", "nsfw", "slowmode_delay", "bitrate", "user_limit"):
+            if hasattr(before, f):
+                kw[f] = getattr(before, f)
+        if getattr(before, "category_id", None) != getattr(after, "category_id", None):
+            kw["category"] = guild.get_channel(before.category_id) \
+                if before.category_id else None
+        await after.edit(reason=f"channel guard: {who} changed it", **kw)
         result = "rja3to kima kan."
-    except discord.HTTPException as e:
+    except Exception as e:
         result = f"ma 9dartch n-rja3o ({e})"
     finally:
         _own_channel_changes.discard(after.id)
-    bot.log(f"[channelguard] {who} changed #{before.name}: {result}")
-    try:
-        await bot.event_log(guild, "mod", "🛡️ Channel guard",
-                            f"{who.mention} badal **#{before.name}**. {result}", 0xE74C3C)
-    except Exception:
-        pass
+    bot.log(f"[channelguard] {who or '?'} changed #{before.name}: {result}")
+    await _guard_log(bot, guild, "🛡️ Channel guard",
+                     f"{who.mention if who else '?'} badal **#{before.name}**. {result}")
+    if who is None:
+        await _alert_owner(bot, guild,
+                           f"🛡️ Channel **#{before.name}** tbadal w ma 3raftch "
+                           f"chkoun (audit log?). {result} Chouf View Audit Log.",
+                           "channel-unknown")
 
 
 async def check_raid(bot, message):
@@ -1561,16 +1783,28 @@ _ABSENT_LINES = [
 
 async def staff_watch(bot, guild, user, kind):
     """Idea 11: staff abusing permissions (many bans/kicks fast) is stopped:
-    dangerous roles below GOGO are removed and adam is alerted. Owner and
-    Founder are never touched."""
-    if user is None or user.bot or _channel_allowed(bot, guild, user):
+    dangerous roles below GOGO are removed and adam is alerted. Only
+    guild-owner account + GOGO exempt (Owner/Founder role can be hacked)."""
+    if user is None or _delete_exempt(bot, guild, user):
         return
     now = time.monotonic()
     hits = [h for h in _staff_hits.get((guild.id, user.id), []) if now - h < 600]
     hits.append(now)
     _staff_hits[(guild.id, user.id)] = hits
-    if len(hits) < 5:
+    long_key = (guild.id, user.id, "day")
+    long_hits = [h for h in _redteam_hits.get(long_key, [])
+                 if now - h < 86400]
+    long_hits.append(now)
+    _redteam_hits[long_key] = long_hits
+    if len(long_hits) == 3:
+        await _alert_owner(
+            bot, guild,
+            f"👀 {user} dar 3 ban/kick/prune/unban/timeout f nhar f "
+            f"**{guild.name}**. Chouf wach normal.",
+            f"staffslow:{user.id}")
+    if len(hits) < 5 and len(long_hits) < 8:
         return
+    hits = hits if len(hits) >= 5 else long_hits
     _staff_hits[(guild.id, user.id)] = []
     member = guild.get_member(user.id)
     removed = []
@@ -1650,6 +1884,573 @@ async def absent_dm_loop(bot):
         except Exception as e:
             bot.log(f"[absent] loop error: {e}")
         await asyncio.sleep(12 * 3600)
+
+
+# --- red team 2026-12-26: attacker who does NOT delete -------------------
+# Delete guard stops channel/role deletes, but a hacked staff/Owner-role
+# account could still rename everything, grant itself Administrator,
+# change server settings, plant a webhook, purge messages, add a bot,
+# delete emojis/stickers/threads/invites, or ban slowly. Same rule as
+# deletes: only guild-owner account + GOGO exempt (Owner/Founder ROLE
+# can be hacked). Destructive changes are reverted where Discord allows;
+# permission escalation / webhook plant / bulk purge / bot-add also
+# strip + timeout the actor via the delete-incident punish (memory:
+# second incident kicks). Legit staff edits by non-owner will revert:
+# adam choice if staff should keep rename/settings rights.
+_DANGEROUS_PERMS = ("administrator", "manage_guild", "manage_roles",
+                    "manage_channels", "manage_webhooks", "ban_members",
+                    "kick_members", "moderate_members", "move_members",
+                    "manage_messages", "manage_threads", "manage_events",
+                    "manage_expressions", "manage_emojis_and_stickers",
+                    "mention_everyone", "view_audit_log")
+_own_redteam = {}       # (guild_id, kind, target_id) -> ts, GOGO reverting
+_webhook_snap = {}      # guild_id -> {webhook_id: dict}
+_redteam_hits = {}      # (guild_id, user_id, kind) -> [monotonic]
+
+
+def _own_mark(kind, guild_id, target_id):
+    _own_redteam[(guild_id, kind, target_id)] = time.time()
+
+
+def _own_recent(kind, guild_id, target_id):
+    ts = _own_redteam.get((guild_id, kind, target_id))
+    return bool(ts) and time.time() - ts < 120
+
+
+async def _redteam_executor(guild, action_name, target_id, window=120):
+    action = getattr(discord.AuditLogAction, action_name, None)
+    if action is None:
+        return None, "missing"
+    user, _ts, status = await _audit_lookup(guild, action, target_id,
+                                            window=window)
+    return user, status
+
+
+async def _redteam_alert(bot, guild, who, what, result):
+    bot.log(f"[redteam] {who or '?'} {what}: {result}")
+    await _guard_log(bot, guild, "🛡️ Red-team guard",
+                     f"{who.mention if who else '?'} {what}. {result}")
+    await _alert_owner(bot, guild,
+                       f"🛡️ Red-team guard f **{guild.name}**: "
+                       f"{who or '?'} {what}.\n{result}",
+                       f"redteam:{what[:40]}")
+
+
+async def _redteam_punish(bot, guild, who, what):
+    if who is None or _delete_exempt(bot, guild, who):
+        return ""
+    line, _flags = await _delete_punish(bot, guild, who, what)
+    return line
+
+
+def _perm_names(perms):
+    return {p for p in _DANGEROUS_PERMS if getattr(perms, p, False)}
+
+
+async def role_update_guard(bot, before, after):
+    guild = after.guild
+    if not _enabled(bot, guild.id) or _own_recent("role", guild.id, after.id):
+        return
+    fields = ("name", "hoist", "mentionable", "position")
+    changed = [f for f in fields
+               if getattr(before, f, None) != getattr(after, f, None)]
+    perm_before = getattr(getattr(before, "permissions", None), "value", None)
+    perm_after = getattr(getattr(after, "permissions", None), "value", None)
+    if perm_before != perm_after:
+        changed.append("permissions")
+    if getattr(getattr(before, "color", None), "value", None) != \
+            getattr(getattr(after, "color", None), "value", None):
+        changed.append("color")
+    if not changed:
+        return
+    who, _status = await _redteam_executor(guild, "role_update", after.id)
+    if who is None or _delete_exempt(bot, guild, who):
+        return
+    escalated = _perm_names(after.permissions) - _perm_names(before.permissions)
+    kw = {}
+    if "name" in changed and not after.is_default():
+        kw["name"] = before.name
+    if "permissions" in changed:
+        kw["permissions"] = before.permissions
+    if "color" in changed:
+        kw["colour"] = before.color
+    if "hoist" in changed:
+        kw["hoist"] = before.hoist
+    if "mentionable" in changed:
+        kw["mentionable"] = before.mentionable
+    _own_mark("role", guild.id, after.id)
+    result = "rja3t role kima kan."
+    try:
+        if kw:
+            await after.edit(reason=f"role guard: {who} changed it", **kw)
+        if "position" in changed and guild.me is not None and \
+                not after.is_default() and after < guild.me.top_role:
+            await after.edit(position=max(1, min(before.position,
+                                                 guild.me.top_role.position - 1)),
+                             reason=f"role guard: {who} moved it")
+    except Exception as e:
+        result = f"ma 9dartch nrja3 role ({e})."
+    if escalated:
+        result += " " + await _redteam_punish(
+            bot, guild, who,
+            f"zid permissions {','.join(sorted(escalated))} l role {after.name}")
+    await _redteam_alert(bot, guild, who,
+                         f"badal role **{before.name}** ({', '.join(changed)})",
+                         result)
+
+
+async def guild_update_guard(bot, before, after):
+    if not _enabled(bot, after.id) or _own_recent("guild", after.id, after.id):
+        return
+    simple = ("name", "description", "verification_level",
+              "explicit_content_filter", "default_notifications",
+              "afk_timeout", "preferred_locale", "mfa_level")
+    changed = [f for f in simple
+               if getattr(before, f, None) != getattr(after, f, None)]
+    for f in ("afk_channel", "system_channel", "rules_channel",
+              "public_updates_channel"):
+        if getattr(getattr(before, f, None), "id", None) != \
+                getattr(getattr(after, f, None), "id", None):
+            changed.append(f)
+    for f in ("icon", "banner", "splash", "discovery_splash"):
+        if getattr(getattr(before, f, None), "key", None) != \
+                getattr(getattr(after, f, None), "key", None):
+            changed.append(f)
+    if not changed:
+        return
+    who, _status = await _redteam_executor(after, "guild_update", after.id)
+    if who is not None and _delete_exempt(bot, after, who):
+        if who.id == after.owner_id:
+            # hacked guild-owner cannot be stopped by any bot; make it
+            # visible to staff log at least (adam choice: panic mode)
+            await _guard_log(bot, after, "👑 Server settings",
+                             f"mol server badal settings ({', '.join(changed)}).")
+        return
+    kw = {}
+    for f in simple:
+        if f in changed and f != "mfa_level":
+            kw[f] = getattr(before, f, None)
+    for f in ("afk_channel", "system_channel", "rules_channel",
+              "public_updates_channel"):
+        if f in changed:
+            kw[f] = getattr(before, f, None)
+    for f in ("icon", "banner", "splash", "discovery_splash"):
+        if f in changed:
+            asset = getattr(before, f, None)
+            try:
+                kw[f] = await asset.read() if asset is not None else None
+            except Exception:
+                pass
+    _own_mark("guild", after.id, after.id)
+    result = "rja3t settings kima kano."
+    _failed = []
+    for _k, _v in kw.items():
+        try:
+            await after.edit(reason=f"guild guard: {who or '?'} changed settings",
+                             **{_k: _v})
+        except Exception:
+            _failed.append(_k)
+    if _failed:
+        result = f"rja3t settings, gha {', '.join(_failed)} ma trja3ch."
+    if "mfa_level" in changed:
+        result += " MFA level ma kaytrja3ch b bot, choufo b yadek."
+    await _redteam_alert(bot, after, who,
+                         f"badal server settings ({', '.join(changed)})",
+                         result)
+
+
+async def _asset_bytes(obj):
+    try:
+        return await obj.read()
+    except Exception:
+        return None
+
+
+async def emojis_update_guard(bot, guild, before, after):
+    if not _enabled(bot, guild.id):
+        return
+    before_map = {e.id: e for e in before}
+    after_map = {e.id: e for e in after}
+    for eid, emoji in before_map.items():
+        if eid not in after_map:
+            who, _s = await _redteam_executor(guild, "emoji_delete", eid)
+            if who is None or _delete_exempt(bot, guild, who):
+                continue
+            data = await _asset_bytes(emoji)
+            result = "ma 9dartch nrja3 emoji (image mchat)."
+            if data:
+                try:
+                    await guild.create_custom_emoji(
+                        name=emoji.name, image=data,
+                        reason=f"emoji guard: {who} deleted it")
+                    result = "rja3t emoji."
+                except Exception as e:
+                    result = f"ma 9dartch nrja3 emoji ({e})."
+            await _redteam_alert(bot, guild, who,
+                                 f"msa7 emoji **:{emoji.name}:**", result)
+        elif after_map[eid].name != emoji.name and \
+                not _own_recent("emoji", guild.id, eid):
+            who, _s = await _redteam_executor(guild, "emoji_update", eid)
+            if who is None or _delete_exempt(bot, guild, who):
+                continue
+            _own_mark("emoji", guild.id, eid)
+            try:
+                await after_map[eid].edit(name=emoji.name,
+                                          reason=f"emoji guard: {who} renamed it")
+                result = "rja3t smiya."
+            except Exception as e:
+                result = f"ma 9dartch nrja3 smiya ({e})."
+            await _redteam_alert(bot, guild, who,
+                                 f"badal smiyat emoji **:{emoji.name}:**", result)
+
+
+async def stickers_update_guard(bot, guild, before, after):
+    if not _enabled(bot, guild.id):
+        return
+    after_ids = {s.id for s in after}
+    for sticker in before:
+        if sticker.id in after_ids:
+            continue
+        who, _s = await _redteam_executor(guild, "sticker_delete", sticker.id)
+        if who is None or _delete_exempt(bot, guild, who):
+            continue
+        result = "ma 9dartch nrja3 sticker."
+        data = await _asset_bytes(sticker)
+        create = getattr(guild, "create_sticker", None)
+        if data and create is not None:
+            try:
+                import io as _io
+                await create(name=sticker.name,
+                             description=getattr(sticker, "description", "") or sticker.name,
+                             emoji=getattr(sticker, "emoji", "⭐"),
+                             file=discord.File(_io.BytesIO(data),
+                                               filename=f"{sticker.name}.png"),
+                             reason=f"sticker guard: {who} deleted it")
+                result = "rja3t sticker."
+            except Exception as e:
+                result = f"ma 9dartch nrja3 sticker ({e})."
+        await _redteam_alert(bot, guild, who,
+                             f"msa7 sticker **{sticker.name}**", result)
+
+
+async def _snapshot_webhooks(guild):
+    try:
+        hooks = await guild.webhooks()
+    except Exception:
+        return None
+    snap = {}
+    for h in hooks:
+        snap[h.id] = {"name": h.name, "channel_id": getattr(h, "channel_id", None),
+                      "avatar": getattr(getattr(h, "avatar", None), "key", None)}
+    _webhook_snap[guild.id] = snap
+    return snap
+
+
+async def webhooks_update_guard(bot, channel):
+    guild = channel.guild
+    if not _enabled(bot, guild.id):
+        return
+    old = _webhook_snap.get(guild.id)
+    try:
+        hooks = await channel.webhooks()
+    except Exception:
+        return
+    if old is None:
+        await _snapshot_webhooks(guild)
+        return
+    for hook in hooks:
+        if hook.id not in old and not _own_recent("webhook", guild.id, hook.id):
+            who, _s = await _redteam_executor(guild, "webhook_create", hook.id)
+            if who is not None and not _delete_exempt(bot, guild, who):
+                try:
+                    await hook.delete(reason=f"webhook guard: {who} planted it")
+                    result = "msaaht webhook."
+                except Exception as e:
+                    result = f"ma 9dartch nmsah webhook ({e})."
+                result += " " + await _redteam_punish(
+                    bot, guild, who, f"sawb webhook f #{channel.name}")
+                await _redteam_alert(bot, guild, who,
+                                     f"sawb webhook **{hook.name}** f #{channel.name}",
+                                     result)
+    # deleted known webhook in this channel: recreate (new token)
+    live_ids = {h.id for h in hooks}
+    for wid, info in list(old.items()):
+        if info.get("channel_id") == channel.id and wid not in live_ids:
+            who, _s = await _redteam_executor(guild, "webhook_delete", wid)
+            if who is None or _delete_exempt(bot, guild, who):
+                continue
+            result = "ma 9dartch nrja3 webhook."
+            create = getattr(channel, "create_webhook", None)
+            if create is not None:
+                try:
+                    new = await create(name=info.get("name") or "webhook",
+                                       reason=f"webhook guard: {who} deleted it")
+                    _own_mark("webhook", guild.id, new.id)
+                    result = "rja3t webhook (token jdid, l9dim mat)."
+                except Exception as e:
+                    result = f"ma 9dartch nrja3 webhook ({e})."
+            await _redteam_alert(bot, guild, who,
+                                 f"msa7 webhook **{info.get('name')}** f #{channel.name}",
+                                 result)
+    await _snapshot_webhooks(guild)
+
+
+async def thread_delete_guard(bot, thread):
+    guild = thread.guild
+    if not _enabled(bot, guild.id) or _own_recent("thread", guild.id, thread.id):
+        return
+    who, _s = await _redteam_executor(guild, "thread_delete", thread.id)
+    if who is None or _delete_exempt(bot, guild, who):
+        return
+    result = "messages dyal thread ma kayrj3ouch."
+    parent = getattr(thread, "parent", None)
+    create = getattr(parent, "create_thread", None)
+    if create is not None:
+        try:
+            new = await create(name=thread.name,
+                               reason=f"thread guard: {who} deleted it")
+            _own_mark("thread", guild.id, new.id)
+            result = "rja3t thread khawi, messages ma kayrj3ouch."
+        except Exception as e:
+            result = f"ma 9dartch nrja3 thread ({e})."
+    await _redteam_alert(bot, guild, who, f"msa7 thread **{thread.name}**", result)
+
+
+async def thread_update_guard(bot, before, after):
+    guild = after.guild
+    if not _enabled(bot, guild.id) or _own_recent("thread", guild.id, after.id):
+        return
+    changed = []
+    if before.name != after.name:
+        changed.append("name")
+    if not before.archived and after.archived:
+        changed.append("archived")
+    if not before.locked and after.locked:
+        changed.append("locked")
+    if not changed:
+        return
+    who, _s = await _redteam_executor(guild, "thread_update", after.id)
+    if who is None or _delete_exempt(bot, guild, who):
+        return
+    _own_mark("thread", guild.id, after.id)
+    kw = {}
+    if "name" in changed:
+        kw["name"] = before.name
+    if "archived" in changed:
+        kw["archived"] = False
+    if "locked" in changed:
+        kw["locked"] = False
+    try:
+        await after.edit(reason=f"thread guard: {who} changed it", **kw)
+        result = "rja3t thread kima kan."
+    except Exception as e:
+        result = f"ma 9dartch nrja3 thread ({e})."
+    await _redteam_alert(bot, guild, who,
+                         f"badal thread **{before.name}** ({', '.join(changed)})",
+                         result)
+
+
+async def bulk_delete_guard(bot, payload):
+    guild = bot.get_guild(getattr(payload, "guild_id", 0) or 0)
+    if guild is None or not _enabled(bot, guild.id):
+        return
+    channel_id = getattr(payload, "channel_id", None)
+    count = len(getattr(payload, "message_ids", []) or [])
+    who, _s = await _redteam_executor(guild, "message_bulk_delete", channel_id)
+    if who is None or _delete_exempt(bot, guild, who):
+        return
+    result = "messages ma kayrj3ouch. " + await _redteam_punish(
+        bot, guild, who, f"msa7 {count} messages f da9a wahda")
+    await _redteam_alert(bot, guild, who,
+                         f"purge **{count} messages** f <#{channel_id}>", result)
+
+
+async def invite_create_guard(bot, invite):
+    guild = getattr(invite, "guild", None)
+    if guild is None or not _enabled(bot, guild.id):
+        return
+    inviter = getattr(invite, "inviter", None)
+    if inviter is None or _delete_exempt(bot, guild, inviter):
+        return
+    # permanent unlimited invite by non-owner = raid door left open
+    if not getattr(invite, "max_age", 0) and not getattr(invite, "max_uses", 0):
+        try:
+            await invite.delete(reason=f"invite guard: permanent invite by {inviter}")
+            result = "msaaht invite daim bla limit."
+        except Exception as e:
+            result = f"ma 9dartch nmsah invite ({e})."
+        await _redteam_alert(bot, guild, inviter,
+                             f"sawb invite daim **{invite.code}**", result)
+
+
+async def invite_delete_guard(bot, invite):
+    guild = getattr(invite, "guild", None)
+    if guild is None or not _enabled(bot, guild.id):
+        return
+    who, _s = await _redteam_executor(guild, "invite_delete",
+                                      getattr(invite, "id", None) or 0)
+    if who is None or _delete_exempt(bot, guild, who):
+        return
+    channel = getattr(invite, "channel", None)
+    result = "code l9dim ma kayrja3ch."
+    create = getattr(channel, "create_invite", None)
+    if create is not None:
+        try:
+            new = await create(max_age=getattr(invite, "max_age", 0) or 0,
+                               max_uses=getattr(invite, "max_uses", 0) or 0,
+                               unique=True,
+                               reason=f"invite guard: {who} deleted invite")
+            result = f"sawbt invite jdid **{new.code}**, l9dim mat."
+        except Exception as e:
+            result = f"ma 9dartch nsawb invite jdid ({e})."
+    await _redteam_alert(bot, guild, who,
+                         f"msa7 invite **{getattr(invite, 'code', '?')}**", result)
+
+
+async def bot_add_guard(bot, member):
+    guild = member.guild
+    if not member.bot or not _enabled(bot, guild.id):
+        return
+    if getattr(bot, "user", None) is not None and member.id == bot.user.id:
+        return
+    who, _s = await _redteam_executor(guild, "bot_add", member.id)
+    if who is None or _delete_exempt(bot, guild, who):
+        return
+    try:
+        await guild.kick(member, reason=f"bot guard: added by {who}, not owner")
+        result = "kikit bot jdid, gha mol server ydkhal bots."
+    except Exception as e:
+        result = f"ma 9dartch nkiki bot jdid ({e})."
+    await _redteam_alert(bot, guild, who,
+                         f"dkhal bot jdid **{member}**", result)
+
+
+async def automod_guard(bot, rule, kind):
+    guild = getattr(rule, "guild", None)
+    if guild is None or not _enabled(bot, guild.id):
+        return
+    action = {"create": "automod_rule_create", "update": "automod_rule_update",
+              "delete": "automod_rule_delete"}[kind]
+    who, _s = await _redteam_executor(guild, action, rule.id)
+    if who is None or _delete_exempt(bot, guild, who):
+        return
+    await _redteam_alert(bot, guild, who,
+                         f"{kind} automod rule **{getattr(rule, 'name', rule.id)}**",
+                         "chouf automod settings b yadek, ma rja3tch rule bohdi.")
+
+
+async def integration_guard(bot, integration, kind):
+    guild = getattr(integration, "guild", None)
+    if guild is None or not _enabled(bot, guild.id):
+        return
+    action = "integration_create" if kind == "create" else "integration_update"
+    who, _s = await _redteam_executor(guild, action, integration.id)
+    if who is None or _delete_exempt(bot, guild, who):
+        return
+    await _redteam_alert(bot, guild, who,
+                         f"{kind} integration **{getattr(integration, 'name', integration.id)}**",
+                         "chouf integrations b yadek.")
+
+
+async def scheduled_event_guard(bot, event, kind):
+    guild = getattr(event, "guild", None)
+    if guild is None or not _enabled(bot, guild.id):
+        return
+    action = {"create": "scheduled_event_create",
+              "update": "scheduled_event_update",
+              "delete": "scheduled_event_delete"}[kind]
+    who, _s = await _redteam_executor(guild, action, event.id)
+    if who is None or _delete_exempt(bot, guild, who):
+        return
+    await _redteam_alert(bot, guild, who,
+                         f"{kind} event **{getattr(event, 'name', event.id)}**",
+                         "event ma kayrja3ch bohdo.")
+
+
+
+
+async def role_create_guard(bot, role):
+    guild = role.guild
+    if not _enabled(bot, guild.id) or role.managed or role.is_default():
+        return
+    if not _perm_names(role.permissions) and not _is_owner_founder_role(role):
+        return
+    who, _s = await _redteam_executor(guild, "role_create", role.id)
+    if who is None or _delete_exempt(bot, guild, who):
+        return
+    _own_mark("role", guild.id, role.id)
+    _mark_own_delete("role", guild.id, role.id)
+    try:
+        await role.delete(reason=f"role guard: dangerous role by {who}")
+        result = "msaaht role lkhatir li tsawb."
+    except Exception as e:
+        result = f"ma 9dartch nmsah role lkhatir ({e})."
+    await _redteam_alert(bot, guild, who,
+                         f"sawb role khatir **{role.name}**", result)
+
+
+async def soundboard_guard(bot, sound, kind):
+    guild = getattr(sound, "guild", None)
+    if guild is None or not _enabled(bot, guild.id):
+        return
+    who, _s = await _redteam_executor(
+        guild, f"soundboard_sound_{kind}", sound.id)
+    if who is None or _delete_exempt(bot, guild, who):
+        return
+    await _redteam_alert(bot, guild, who,
+                         f"{kind} soundboard **{getattr(sound, 'name', sound.id)}**",
+                         "sound ma kayrja3ch bohdo.")
+
+
+async def member_update_redteam(bot, before, after):
+    """Mass timeout / nickname impersonation by one executor."""
+    guild = after.guild
+    if not _enabled(bot, guild.id) or before.id == guild.owner_id:
+        return
+    kind = None
+    if getattr(before, "timed_out_until", None) != getattr(after, "timed_out_until", None):
+        kind = "timeout"
+    elif getattr(before, "nick", None) != getattr(after, "nick", None):
+        kind = "nick"
+    if kind is None:
+        return
+    who, _s = await _redteam_executor(guild, "member_update", after.id,
+                                      window=120)
+    if who is None or who.id == after.id or _delete_exempt(bot, guild, who):
+        return
+    now = time.monotonic()
+    key = (guild.id, who.id, kind)
+    hits = [h for h in _redteam_hits.get(key, []) if now - h < 3600]
+    hits.append(now)
+    _redteam_hits[key] = hits
+    target_staff = bool(_perm_names(getattr(after, "guild_permissions", None)
+                                    or discord.Permissions()))
+    if kind == "nick" and (target_staff or len(hits) >= 3):
+        try:
+            await after.edit(nick=before.nick,
+                             reason=f"nick guard: {who} renamed")
+            result = "rja3t nickname."
+        except Exception as e:
+            result = f"ma 9dartch nrja3 nickname ({e})."
+        await _redteam_alert(bot, guild, who,
+                             f"badal nickname dyal {after.mention} ({len(hits)}/sa3a)",
+                             result)
+    elif kind == "timeout" and len(hits) >= 3:
+        await _redteam_alert(bot, guild, who,
+                             f"timeout/un-timeout {len(hits)} marrat f sa3a",
+                             "chouf wach kaysta3mal timeout b sah.")
+        await staff_watch(bot, guild, who, "timeout")
+
+
+async def member_unban_guard(bot, guild, user):
+    if not _enabled(bot, guild.id):
+        return
+    who, _s = await _redteam_executor(guild, "unban", user.id, window=300)
+    if who is None or _delete_exempt(bot, guild, who):
+        return
+    await _redteam_alert(bot, guild, who, f"hayad ban 3la **{user}**",
+                         "ila ma bghitich yrja3, banih b yadek.")
+    await staff_watch(bot, guild, who, "unban")
 
 
 def register(bot):
@@ -1767,8 +2568,8 @@ def register(bot):
         await channel_delete_guard(bot, ch)
 
     async def ch_update(before, after):
-        _snap_channel(after)
         await channel_update_guard(bot, before, after)
+        _snap_channel(after)
 
     async def ch_create(ch):
         _snap_channel(ch)
@@ -1778,26 +2579,35 @@ def register(bot):
         await role_delete_guard(bot, role)
 
     async def role_update(before, after):
+        await role_update_guard(bot, before, after)
         _snap_role(after)
 
     async def role_create(role):
         _snap_role(role)
         await _record(bot, role.guild, "role_create", role.id)
+        await role_create_guard(bot, role)
 
     async def member_join(member):
         for r in member.roles:
             _snap_role(r)
+        await bot_add_guard(bot, member)
 
     async def member_ban(guild, user):
         await _record(bot, guild, "ban", user.id)
-        who = await _executor(guild, "ban", user.id)
+        who, _s = await _redteam_executor(guild, "ban", user.id, window=300)
         await staff_watch(bot, guild, who, "ban")
 
     async def member_remove(member):
         for r in member.roles:
             _snap_role(r)
         await _record(bot, member.guild, "kick", member.id)           # only counts if the audit log says "kick"
-        who = await _executor(member.guild, "kick", member.id)
+        who, _s = await _redteam_executor(member.guild, "kick", member.id, window=300)
+        if who is None:
+            who, _s = await _redteam_executor(
+                member.guild, "member_prune", member.id, window=300)
+            if who is not None:
+                await staff_watch(bot, member.guild, who, "prune")
+                return
         await staff_watch(bot, member.guild, who, "kick")
 
     async def role_guard(before, after):
@@ -1806,6 +2616,30 @@ def register(bot):
         guild = after.guild
         cfg = bot.config.get(str(guild.id))
         prot = set((cfg or {}).get("protected_roles") or []) if isinstance(cfg, dict) else set()
+        added = [r for r in after.roles if r not in before.roles
+                 and not r.is_default() and not r.managed]
+        dangerous_added = [r for r in added
+                           if _perm_names(r.permissions)
+                           or _is_owner_founder_role(r)]
+        if dangerous_added and _enabled(bot, guild.id):
+            who = await _role_executor(guild, after,
+                                       {r.id for r in dangerous_added})
+            if who is not None and not _delete_exempt(bot, guild, who):
+                try:
+                    await after.remove_roles(
+                        *dangerous_added,
+                        reason=f"grant guard: {who} gave dangerous role")
+                    result = "hayadt role lkhatir."
+                except Exception as e:
+                    result = f"ma 9dartch nhayad role lkhatir ({e})."
+                if who.id == after.id:
+                    result += " " + await _redteam_punish(
+                        bot, guild, who,
+                        f"3ta raso role {dangerous_added[0].name}")
+                await _redteam_alert(
+                    bot, guild, who,
+                    f"3ta **{', '.join(r.name for r in dangerous_added)}** "
+                    f"l {after.mention}", result)
         if not prot:
             return
         removed = [r for r in before.roles if r.id in prot and r not in after.roles]
@@ -1833,6 +2667,45 @@ def register(bot):
                      ("on_member_join", member_join),
                      ("on_guild_channel_update", ch_update), ("on_guild_role_update", role_update)):
         _hook(bot, name, fn)
+
+    async def _listen(fn):
+        async def _run(*args):
+            try:
+                await fn(*args)
+            except Exception as e:
+                bot.log(f"[redteam] {fn.__name__} failed: {e!r}")
+        return _run
+
+    _extra = (
+        ("on_guild_update", lambda b, a: guild_update_guard(bot, b, a)),
+        ("on_guild_emojis_update", lambda g, b, a: emojis_update_guard(bot, g, b, a)),
+        ("on_guild_stickers_update", lambda g, b, a: stickers_update_guard(bot, g, b, a)),
+        ("on_webhooks_update", lambda c: webhooks_update_guard(bot, c)),
+        ("on_thread_delete", lambda t: thread_delete_guard(bot, t)),
+        ("on_thread_update", lambda b, a: thread_update_guard(bot, b, a)),
+        ("on_raw_bulk_message_delete", lambda p: bulk_delete_guard(bot, p)),
+        ("on_invite_create", lambda i: invite_create_guard(bot, i)),
+        ("on_invite_delete", lambda i: invite_delete_guard(bot, i)),
+        ("on_automod_rule_create", lambda r: automod_guard(bot, r, "create")),
+        ("on_automod_rule_update", lambda r: automod_guard(bot, r, "update")),
+        ("on_automod_rule_delete", lambda r: automod_guard(bot, r, "delete")),
+        ("on_integration_create", lambda i: integration_guard(bot, i, "create")),
+        ("on_integration_update", lambda i: integration_guard(bot, i, "update")),
+        ("on_scheduled_event_create", lambda e: scheduled_event_guard(bot, e, "create")),
+        ("on_scheduled_event_update", lambda e: scheduled_event_guard(bot, e, "update")),
+        ("on_scheduled_event_delete", lambda e: scheduled_event_guard(bot, e, "delete")),
+        ("on_soundboard_sound_create", lambda x: soundboard_guard(bot, x, "create")),
+        ("on_soundboard_sound_update", lambda b, a: soundboard_guard(bot, a, "update")),
+        ("on_soundboard_sound_delete", lambda x: soundboard_guard(bot, x, "delete")),
+        ("on_member_update", lambda b, a: member_update_redteam(bot, b, a)),
+        ("on_member_unban", lambda g, u: member_unban_guard(bot, g, u)),
+    )
+    add_listener = getattr(bot, "add_listener", None)
+    for _name, _fn in _extra:
+        if add_listener is not None:
+            add_listener(_listen(_fn), _name)
+        else:
+            _hook(bot, _name, _fn)
 
     # --- daily automatic backup ---------------------------------------------------
     async def backup_loop():
@@ -1874,6 +2747,22 @@ def register(bot):
         for g in bot.guilds:
             await _chunk(g)       # role.members is a subset until chunked
             snapshot_all(g)
+            await _snapshot_webhooks(g)
+            _missing = _missing_perms(g)
+            _above = []
+            if g.me is not None:
+                _above = [r.name for r in g.roles
+                          if not r.is_default() and r >= g.me.top_role
+                          and _perm_names(r.permissions)]
+            if _missing or _above:
+                await _alert_owner(
+                    bot, g,
+                    f"🛡️ GOGO ma y9darch y7mi **{g.name}** kamel. "
+                    f"Permissions na9sin: {', '.join(_missing) or 'walou'}. "
+                    f"Roles fou9 GOGO w 3andhom permissions khatira: "
+                    f"{', '.join(_above[:10]) or 'walou'}. "
+                    f"Hat role dyal GOGO fou9 kolchi w 3tih View Audit Log.",
+                    "selfcheck")
         if not started["v"]:
             started["v"] = True
             asyncio.create_task(backup_loop())

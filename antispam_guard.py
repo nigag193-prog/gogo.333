@@ -829,9 +829,12 @@ def register(bot):
         await inter.response.send_message("✅ SpamShield is now **ON**.", ephemeral=True)
         await bot.guild_log(inter.guild, f"🛡️ SpamShield enabled by {inter.user}")
 
-    @group.command(name="off", description="Turn SpamShield OFF")
-    @app_commands.checks.has_permissions(manage_guild=True)
+    @group.command(name="off", description="Turn SpamShield OFF (server owner only)")
     async def shield_off(inter: discord.Interaction):
+        if inter.user.id != inter.guild.owner_id:
+            await inter.response.send_message(
+                "⛔ Gha mol server y9dar ytfi SpamShield.", ephemeral=True)
+            return
         _save(bot, inter.guild, {"enabled": False})
         await inter.response.send_message("⛔ SpamShield is now **OFF**.", ephemeral=True)
         await bot.guild_log(inter.guild, f"🛡️ SpamShield disabled by {inter.user}")
@@ -856,8 +859,11 @@ def register(bot):
     @app_commands.choices(mode=[
         app_commands.Choice(name="kick (remove + kick)", value="kick"),
         app_commands.Choice(name="mute (strip roles + 28d timeout)", value="mute")])
-    @app_commands.checks.has_permissions(manage_guild=True)
     async def shield_action(inter: discord.Interaction, mode: app_commands.Choice[str]):
+        if inter.user.id != inter.guild.owner_id:
+            await inter.response.send_message(
+                "⛔ Gha mol server y9dar ybadal SpamShield.", ephemeral=True)
+            return
         _save(bot, inter.guild, {"action": mode.value})
         await inter.response.send_message(
             f"✅ SpamShield action set to **{mode.value.upper()}**.", ephemeral=True)
@@ -867,8 +873,11 @@ def register(bot):
     @app_commands.choices(mode=[
         app_commands.Choice(name="everyone (any member)", value="everyone"),
         app_commands.Choice(name="newmembers (recent joins only)", value="newmembers")])
-    @app_commands.checks.has_permissions(manage_guild=True)
     async def shield_scope(inter: discord.Interaction, mode: app_commands.Choice[str]):
+        if inter.user.id != inter.guild.owner_id:
+            await inter.response.send_message(
+                "⛔ Gha mol server y9dar ybadal SpamShield.", ephemeral=True)
+            return
         _save(bot, inter.guild, {"new_members_only": mode.value == "newmembers"})
         label = "new members only" if mode.value == "newmembers" else "EVERYONE"
         await inter.response.send_message(f"✅ SpamShield scope: **{label}**.", ephemeral=True)
@@ -878,11 +887,14 @@ def register(bot):
         window_minutes="Count as 'new' for this long (default 60)",
         max_messages="Messages allowed in the burst window (default 6)",
         max_channels="Channels allowed in the cross-channel window (default 3)")
-    @app_commands.checks.has_permissions(manage_guild=True)
     async def shield_set(inter: discord.Interaction,
                          window_minutes: app_commands.Range[int, 5, 10080] = None,
                          max_messages: app_commands.Range[int, 2, 50] = None,
                          max_channels: app_commands.Range[int, 2, 20] = None):
+        if inter.user.id != inter.guild.owner_id:
+            await inter.response.send_message(
+                "⛔ Gha mol server y9dar ybadal SpamShield.", ephemeral=True)
+            return
         patch = {}
         if window_minutes is not None:
             patch["window_minutes"] = window_minutes

@@ -265,8 +265,9 @@ def register(bot):
     @app_commands.default_permissions(manage_guild=True)
     @app_commands.guild_only()
     async def smartmod_cmd(inter: discord.Interaction, mode: app_commands.Choice[str]):
-        if not inter.user.guild_permissions.manage_guild:
-            await inter.response.send_message("You need the Manage Server permission.", ephemeral=True)
+        if inter.user.id != inter.guild.owner_id:
+            await inter.response.send_message(
+                "Gha mol server y9dar ybadal SmartMod.", ephemeral=True)
             return
         set_mode(bot, inter.guild, mode.value)
         await inter.response.send_message(f"SmartMod is now **{mode.value}**.", ephemeral=True)
