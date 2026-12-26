@@ -109,7 +109,7 @@ def suspicious(message, strikes=0):
     score = 0
     if SCAM.search(t):
         score += 3
-    if URL.search(re.sub(r"(?:https?://)?(?:www\.)?(?:discord\.gg/|discord(?:app)?\.com/invite/)[\w-]+", "", t, flags=re.I)):
+    if URL.search(re.sub(r"(?:https?://)?(?:(?:www|canary|ptb)\.)?(?:discord\.gg/|discord(?:app)?\.com/invite/)[\w-]+", "", t, flags=re.I)):
         joined = getattr(message.author, "joined_at", None)
         if joined and (datetime.datetime.now(datetime.timezone.utc) - joined).days < 7:
             score += 2

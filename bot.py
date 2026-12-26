@@ -76,7 +76,7 @@ def _welcome_banner():
     return None
 
 
-INVITE_RE = re.compile(r"(?:https?://)?(?:www\.)?(?:discord\.gg/|discord(?:app)?\.com/invite/)[\w-]+", re.I)
+INVITE_RE = re.compile(r"(?:https?://)?(?:(?:www|canary|ptb)\.)?(?:discord\.gg/|discord(?:app)?\.com/invite/)[\w-]+", re.I)
 LINK_RE = re.compile(r"https?://\S+", re.I)
 
 # ---------- XP / level roles ----------
@@ -807,14 +807,52 @@ class ServerBot(discord.Client):
             [("Author", f"{message.author.mention}\n`{message.author.id}`"),
              ("Channel", message.channel.mention)], member=message.author)
 
+    async def on_raw_message_edit(self, payload):
+        # Edits to messages no longer in cache (sent before a restart)
+        # never reach on_message_edit: antispam_guard checks those so
+        # editing a link into an old plain message cannot bypass the
+        # invite rule. Cached edits arrive here too; invite_link_check
+        # dedups the same message+edit stamp, so nothing counts twice.
+        try:
+            await antispam_guard.handle_raw_message_edit(self, payload)
+        except Exception as e:
+            self.log(f"[invite-link] raw edit check failed: {e}")
+
     async def on_message_edit(self, before, after):
         if not after.guild or after.author.bot or before.content == after.content:
             return
-        if after.channel.id in self._log_channel_ids(after.guild):
+        # Info channels: a member message there is deleted instantly
+        # (same rule as on_message), edited-in link included, and the
+        # link is not counted. Checked before the invite rule so a
+        # link can never sit 15min in an info channel.
+        _info = ("live-kick-twitch", "free-games", "currency", "weather",
+                 "welcome", "promo-games", "updates", "rules", "get-rol",
+                 "verify")
+        _names = [(after.channel.name or "").casefold()]
+        _parent = getattr(after.channel, "parent", None)
+        if _parent is not None:
+            _names.append((_parent.name or "").casefold())
+        if (after.author.id != after.guild.owner_id
+                and any(k in n for n in _names for k in _info)):
+            try:
+                await after.delete()
+            except Exception as e:
+                self.log(f"[info-channel] could not delete edited message "
+                         f"in #{after.channel.name}: {e}")
             return
-        if not antispam_guard.INVITE_RE.search(before.content or "") and antispam_guard.INVITE_RE.search(after.content or ""):
+        # Invite rule before the log-channel skip: a link edited into
+        # a log channel counts like anywhere else. Only a NEW code
+        # counts: typo edits keeping the warned link, and removing
+        # the link, never count; adding/replacing a code does.
+        _before_codes = set(antispam_guard.invite_codes_from_message(before))
+        _after_codes = set(antispam_guard.invite_codes_from_message(after))
+        if _before_codes and not _after_codes:
+            antispam_guard.forget_pending(self, after.guild.id, after.id)
+        if _after_codes - _before_codes:
             if await antispam_guard.invite_link_check(self, after):
                 return
+        if after.channel.id in self._log_channel_ids(after.guild):
+            return
         await self.event_log(
             after.guild, "messages", "✏️ Message edited", f"[Jump to message]({after.jump_url})",
             0xF1C40F,

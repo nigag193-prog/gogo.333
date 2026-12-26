@@ -43,6 +43,7 @@ import datetime
 import random
 import re
 import time
+import types
 from collections import defaultdict, deque
 
 import discord
@@ -64,7 +65,43 @@ DEFAULTS = {
     "mute_minutes": 40320,       # 28 يوم (الحد الأقصى ديال Discord) (فـ حالة action="mute")
 }
 
-INVITE_RE = re.compile(r"(?:https?://)?(?:www\.)?(?:discord\.gg/|discord(?:app)?\.com/invite/)([\w-]+)", re.I)
+INVITE_RE = re.compile(
+    r"(?:https?://)?(?:(?:www|canary|ptb)\.)?"
+    r"(?:discord\.gg/|discord(?:app)?\.com/invite/)([\w-]+)", re.I)
+
+_ZERO_WIDTH_RE = re.compile("[\u200b\u200c\u200d\ufeff\u00ad]")
+_BRACKET_DOT_RE = re.compile(r"\[\.\]|\(\.\)|\{\.\}")
+_SPACED_DOMAIN_RE = re.compile(
+    r"(?i)\bdiscord\s*\.\s*(gg|com|app\s*\.\s*com)\b")
+_SPACED_SLASH_RE = re.compile(
+    r"(?i)(discord\.(?:gg|com/invite|app\.com/invite))\s*/\s*")
+
+
+def invite_codes(content):
+    """Invite codes in text, incl. lightly obfuscated forms a member can
+    still copy-paste into a working link: zero-width chars inside the
+    domain, discord[.]gg/code, discord . gg / code. Deliberately NOT
+    letter-spaced (d i s c o r d) or word forms (discord dot gg): those
+    are discussion-shaped and would false-warn ordinary chat."""
+    text = _ZERO_WIDTH_RE.sub("", content or "")
+    text = _BRACKET_DOT_RE.sub(".", text)
+    text = _SPACED_DOMAIN_RE.sub(
+        lambda m: "discord." + re.sub(r"\s+", "", m.group(1)).lower(), text)
+    text = _SPACED_SLASH_RE.sub(r"\1/", text)
+    return INVITE_RE.findall(text)
+
+
+def invite_codes_from_message(message):
+    """Codes in the message body plus any forwarded-message snapshots
+    (a forward carries the original text outside message.content)."""
+    codes = invite_codes(getattr(message, "content", "") or "")
+    for snap in getattr(message, "message_snapshots", None) or []:
+        codes += invite_codes(getattr(snap, "content", "") or "")
+        for emb in getattr(snap, "embeds", None) or []:
+            for part in (getattr(emb, "url", ""), getattr(emb, "title", ""),
+                         getattr(emb, "description", "")):
+                codes += invite_codes(part or "")
+    return codes
 
 # (guild_id, user_id) -> {"msgs": deque(timestamps), "chans": deque((ts, channel_id))}
 _tracker = defaultdict(lambda: {"msgs": deque(), "chans": deque()})
@@ -112,14 +149,17 @@ async def _is_own_invite(client, code, guild):
 # One external Discord invite per member per hour: allowed to stay
 # 15 minutes, fast warning reply in the same channel tagging him.
 # Second external invite within 1 hour of the first: delete + kick.
-# After 1 hour he may send one again, fresh. Owner/Founder/staff/bots
-# and HERMANOS own invites are exempt. This overrides SpamShield
+# After 1 hour he may send one again, fresh. Guild owner, Owner/
+# Founder role, bots and HERMANOS own invites are exempt; staff
+# perms are NOT (adam 2026-12-25, BIZIGA). This overrides SpamShield
 # instant invite punish, bot.check_antispam block_invites, antiraid
 # link and SmartMod scam invite.
 INVITE_DELETE_SECONDS = 15 * 60
 INVITE_WINDOW_SECONDS = 60 * 60
 _own_invite_codes = {}       # guild_id -> (ts, {codes})
+_invite_guild_cache = {}     # code -> (ts, guild_id or None) verified only
 _invite_locks = {}
+_handled_messages = {}       # (guild_id, message_id, edited_at, codes) -> ts
 
 _FIRST_LINES = [
     "{m} ⚠️ 3andek ha9 tsift lien wahd f sa3a, had lien ytmsah mora 15min. Ila sift lien akhr 9bal sa3a ghadi ttkika 😡",
@@ -131,6 +171,11 @@ _FIRST_LINES = [
     "{m} 🫵 Ma t3awdch 9bal sa3a, lien ytmsah mora 15min. Ila sift lien akhr 9bal sa3a ghadi ttkika 😤",
     "{m} 📢 Hadchi howa lien dyalek f had sa3a, ytmsah mora 15min. Ila sift lien akhr 9bal sa3a ghadi ttkika 💥",
 ]
+_MULTI_LINES = [
+    "{m} ⚠️ Sift bzaf dyal les liens f message wahd, msahthom lik. Lien wahd f sa3a w safi, ila sift lien akhr 9bal sa3a ghadi ttkika 😡",
+    "{m} 🚨 Bzaf dyal les liens f da9a wahda? Msahthom. 3andek lien wahd f sa3a, tani 9bal sa3a ya3ni kick 🤬",
+    "{m} ⛔ Hadok les liens kamlin tmsaho. Lien wahd f sa3a, ila 3awdti 9bal sa3a ghadi ttkika 👊",
+]
 _KICK_LINES = [
     "{m} 🤬 Golna lik lien wahd f sa3a, sift tani 9bal sa3a w daba ttkikiti 👊",
     "{m} 😡 Ma tsannitich sa3a, lien tani ya3ni kick 💢",
@@ -139,19 +184,58 @@ _KICK_LINES = [
     "{m} 👀 Ma sma3tich lhedra, daba barra ⚡",
 ]
 
+
+def _safe_float(value, default=0.0):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_int(value, default=0):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
 def _invite_cfg(client, guild):
-    cfg = client.config.setdefault(str(guild.id), {})
-    return cfg.setdefault("invite_links", {"warned": {}, "pending_deletes": []})
+    """invite_links config, repaired in place if corrupt: a hand-edited
+    or half-written guild_config must never crash the handler and let
+    every invite through (or lock a member out of the rule forever)."""
+    if not isinstance(getattr(client, "config", None), dict):
+        client.config = {}
+    cfg = client.config.get(str(guild.id))
+    if not isinstance(cfg, dict):
+        cfg = client.config[str(guild.id)] = {}
+    inv = cfg.get("invite_links")
+    if not isinstance(inv, dict):
+        inv = cfg["invite_links"] = {}
+    if not isinstance(inv.get("warned"), dict):
+        inv["warned"] = {}
+    if not isinstance(inv.get("pending_deletes"), list):
+        inv["pending_deletes"] = []
+    return inv
+
 
 def _persist(client):
     try:
         client.persist()
+        return
     except Exception:
+        pass
+    try:
+        import bot as _bot
+        _bot.save_config(client.config)
+    except Exception as e:
+        # Window + pending deletes live in config: a silent persist
+        # failure means a restart forgets both. Never silent.
         try:
-            import bot as _bot
-            _bot.save_config(client.config)
+            client.log(f"[invite-link] persist failed, restart would "
+                       f"forget warn window/pending deletes: {e}")
         except Exception:
             pass
+
 
 def _invite_exempt(guild, member):
     if member is None or getattr(member, "bot", False):
@@ -159,13 +243,20 @@ def _invite_exempt(guild, member):
     if member.id == guild.owner_id:
         return True
     for r in getattr(member, "roles", []) or []:
-        name = (getattr(r, "name", "") or "").casefold()
-        if "owner perms" in name:
+        # Whole-word match, same shape as assistant._is_system_role:
+        # "👑 Owner" / "💫 [HR] Founder" exempt, "Townership" is not,
+        # and "👑 Owner Perms" (command GOGO only) never counts.
+        plain = re.sub(r"[^\w ]", " ", getattr(r, "name", "") or "",
+                       flags=re.UNICODE).casefold()
+        words = plain.split()
+        if words[:2] == ["owner", "perms"]:
             continue
-        if "owner" in name or "founder" in name:
+        if any(w in words for w in
+               ("owner", "founder", "fonder", "مؤسس", "اونر", "أونر")):
             return True
     # adam 2026-12-25: staff perms NOT exempt, BIZIGA got no warning
     return False
+
 
 async def _own_codes(client, guild):
     now = time.time()
@@ -173,77 +264,150 @@ async def _own_codes(client, guild):
     if hit and now - hit[0] < 600:
         return hit[1]
     codes = set()
+    vanity = getattr(guild, "vanity_url_code", None)
+    if vanity:
+        codes.add(vanity)
     try:
         for inv in await guild.invites():
             if getattr(inv, "code", None):
                 codes.add(inv.code)
     except Exception:
-        pass
+        # Keep whatever we already knew (vanity + previous list) and
+        # retry soon: caching an empty list for 10min would make
+        # HERMANOS own invites count as external whenever
+        # fetch_invite also hiccups.
+        if hit:
+            codes |= hit[1]
+        _own_invite_codes[guild.id] = (now - 540, codes)
+        return codes
     _own_invite_codes[guild.id] = (now, codes)
     return codes
 
-async def _is_external_invite(client, guild, codes):
+
+async def _external_codes(client, guild, codes):
+    """Distinct external invite codes, stopping once 2 are proven
+    (enough to tell one link from many). Unknown/fake/expired and
+    fetch failures count as external: first time is only a warning,
+    he was told before any kick. Verified results are cached 10min;
+    failures are not, so a transient API error cannot brand an own
+    invite external for the next member who posts it."""
     own = await _own_codes(client, guild)
+    now = time.time()
+    external = []
+    seen = []
     for code in codes:
+        if code in seen:
+            continue
+        seen.append(code)
         if code in own:
             continue
-        # Not in cached own list: verify once (own invite may need perms
-        # guild.invites lacks). Unknown/fake still counts as a sent link,
-        # first time is only a warning, he was told before any kick.
-        try:
-            inv = await asyncio.wait_for(client.fetch_invite(code), timeout=2)
-            if inv is not None and getattr(inv, "guild", None) is not None \
-                    and inv.guild.id == guild.id:
+        hit = _invite_guild_cache.get(code)
+        if hit and now - hit[0] < 600:
+            if hit[1] == guild.id:
                 own.add(code)
                 continue
-        except Exception:
-            pass
-        return True
-    return False
+        elif len(seen) <= 10:
+            try:
+                inv = await asyncio.wait_for(client.fetch_invite(code),
+                                             timeout=2)
+                inv_guild = getattr(inv, "guild", None)
+                _invite_guild_cache[code] = (
+                    now, inv_guild.id if inv_guild is not None else None)
+                if inv_guild is not None and inv_guild.id == guild.id:
+                    own.add(code)
+                    continue
+            except Exception:
+                pass
+        # Beyond 10 distinct codes in one message we stop verifying
+        # and count the rest external: nobody posts 11 invite codes
+        # by accident, and each fetch can cost a 2s timeout.
+        external.append(code)
+        if len(external) >= 2:
+            break
+    if len(_invite_guild_cache) > 500:
+        for k in [k for k, v in _invite_guild_cache.items()
+                  if now - v[0] > 600]:
+            _invite_guild_cache.pop(k, None)
+    return external
 
-def _pick_line(client, guild, lines):
+
+def _pick_line(client, guild, lines, key):
     cfg = _invite_cfg(client, guild)
-    last = cfg.get("last_line")
+    last = cfg.get(key)
     idx = random.randrange(len(lines))
     if len(lines) > 1 and idx == last:
         idx = (idx + 1) % len(lines)
-    cfg["last_line"] = idx
+    cfg[key] = idx
     return lines[idx]
+
+
+def _prune_warned(warned, now):
+    for uid in [u for u, e in warned.items()
+                if not isinstance(e, dict)
+                or not (-60 <= now - _safe_float(e.get("first_ts")
+                                                 or e.get("last_ts"))
+                        < INVITE_WINDOW_SECONDS)]:
+        warned.pop(uid, None)
+
 
 async def invite_link_check(client, message):
     """True if handled (allowed hourly link or kick), False to continue."""
-    if not getattr(message, "guild", None) or getattr(message.author, "bot", False):
+    if not getattr(message, "guild", None) \
+            or getattr(message.author, "bot", False):
         return False
-    codes = INVITE_RE.findall(message.content or "")
+    codes = invite_codes_from_message(message)
     if not codes:
         return False
     guild, member = message.guild, message.author
     if _invite_exempt(guild, member):
         return False
-    if not await _is_external_invite(client, guild, codes):
+    external = await _external_codes(client, guild, codes)
+    if not external:
         return False
+    # The same event can reach us twice (raw + cached edit handlers,
+    # gateway resume): same message, same edit stamp, same codes is
+    # one sending, never a "second link". A remove+re-add edit has a
+    # new edit stamp, so it still counts.
+    dedup_key = (guild.id, message.id,
+                 str(getattr(message, "edited_at", "") or ""),
+                 tuple(sorted(set(codes))))
     lock = _invite_locks.setdefault((guild.id, member.id), asyncio.Lock())
     async with lock:
-        cfg = _invite_cfg(client, guild)
-        warned = cfg.setdefault("warned", {})
-        entry = warned.get(str(member.id)) or {}
         now = time.time()
+        if dedup_key in _handled_messages:
+            return True
+        _handled_messages[dedup_key] = now
+        if len(_handled_messages) > 500:
+            for k in [k for k, v in _handled_messages.items()
+                      if now - v > INVITE_WINDOW_SECONDS]:
+                _handled_messages.pop(k, None)
+        cfg = _invite_cfg(client, guild)
+        warned = cfg["warned"]
+        _prune_warned(warned, now)
+        entry = warned.get(str(member.id))
+        if not isinstance(entry, dict):
+            entry = {}
         # adam 2026-12-25: one link per hour. The window runs from the
         # first allowed link; a second inside it kicks, after it the
-        # member is fresh again. Legacy entries (count/first_ts from
-        # the old first-ever rule) keep working via first_ts.
-        first_ts = float(entry.get("first_ts") or entry.get("last_ts") or 0)
-        within_hour = bool(first_ts) and now - first_ts < INVITE_WINDOW_SECONDS
-        count = int(entry.get("count") or 0) + 1 if within_hour else 1
-        if not within_hour:
-            warned[str(member.id)] = {"count": 1, "first_ts": now, "last_ts": now}
-            pending = cfg.setdefault("pending_deletes", [])
-            if not any(int(x.get("message_id") or 0) == message.id for x in pending):
+        # member is fresh again. A first_ts in the future (clock skew
+        # or corrupt config) is not a window, it is junk: fresh.
+        first_ts = _safe_float(entry.get("first_ts")
+                               or entry.get("last_ts"))
+        within_hour = bool(first_ts) and -60 <= now - first_ts < INVITE_WINDOW_SECONDS
+        if not within_hour and len(external) < 2:
+            warned[str(member.id)] = {"count": 1, "first_ts": now,
+                                      "last_ts": now}
+            pending = cfg["pending_deletes"]
+            if not any(isinstance(x, dict)
+                       and _safe_int(x.get("message_id")) == message.id
+                       for x in pending):
                 pending.append({"channel_id": message.channel.id,
                                 "message_id": message.id,
                                 "user_id": member.id,
+                                "codes": sorted(set(codes)),
                                 "delete_at": now + INVITE_DELETE_SECONDS})
-            line = _pick_line(client, guild, _FIRST_LINES).format(m=member.mention)
+            line = _pick_line(client, guild, _FIRST_LINES,
+                              "last_first_line").format(m=member.mention)
             _persist(client)
             # adam: warning in the same channel the link was posted in,
             # tagging that member (reply keeps it in place; the line
@@ -260,7 +424,36 @@ async def invite_link_check(client, message):
             except Exception:
                 pass
             return True
+        if not within_hour:
+            # Several distinct external invites in ONE message is not
+            # "lien wahd": delete it now and consume the hour, but no
+            # kick yet, he had not been warned. Next link in the hour
+            # kicks like any second link.
+            warned[str(member.id)] = {"count": 1, "first_ts": now,
+                                      "last_ts": now}
+            deleted = True
+            try:
+                await message.delete()
+            except Exception:
+                deleted = False
+                cfg["pending_deletes"].append(
+                    {"channel_id": message.channel.id,
+                     "message_id": message.id, "user_id": member.id,
+                     "codes": sorted(set(codes)), "delete_at": now})
+            line = _pick_line(client, guild, _MULTI_LINES,
+                              "last_multi_line").format(m=member.mention)
+            _persist(client)
+            try:
+                await message.channel.send(line)
+            except Exception:
+                pass
+            try:
+                await client.guild_log(guild, f"⚠️ Invite links bzaf f message wahd: {member.mention} tahdar, message {'tmsah' if deleted else 'ma tmsahch'}, tani 9bal sa3a = kick")
+            except Exception:
+                pass
+            return True
         # second within the hour: delete link, kick, announce in same channel
+        count = _safe_int(entry.get("count"), 1) + 1
         try:
             await message.delete()
         except Exception:
@@ -274,11 +467,15 @@ async def invite_link_check(client, message):
                 client.log(f"[invite-link] kick failed {member}: {e}")
             except Exception:
                 pass
+        # Keep the window even after a successful kick: kick + rejoin
+        # + link again inside the same hour is still a second link,
+        # not a fresh start. It expires on its own after the hour.
+        warned[str(member.id)] = {"count": max(count, 2),
+                                  "first_ts": first_ts, "last_ts": now}
         if kicked:
-            warned.pop(str(member.id), None)
-            line = _pick_line(client, guild, _KICK_LINES).format(m=member.mention)
+            line = _pick_line(client, guild, _KICK_LINES,
+                              "last_kick_line").format(m=member.mention)
         else:
-            warned[str(member.id)] = {"count": count, "first_ts": first_ts or now, "last_ts": now}
             line = f"{member.mention} 😡 Sift lien tani 9bal sa3a, walakin ma 9dertch nkikik daba. Staff ghadi ychofok 👊"
         _persist(client)
         try:
@@ -291,39 +488,145 @@ async def invite_link_check(client, message):
             pass
         return True
 
+
+def forget_pending(client, guild_id, message_id):
+    """Drop a pending delete (the link was edited out): the message
+    is safe, and re-adding a link later must count as a new sending
+    instead of looking like a typo edit of the pending message."""
+    guild = client.get_guild(_safe_int(guild_id)) \
+        if hasattr(client, "get_guild") else None
+    if guild is None:
+        guild = types.SimpleNamespace(id=_safe_int(guild_id))
+    cfg = _invite_cfg(client, guild)
+    before = len(cfg["pending_deletes"])
+    cfg["pending_deletes"] = [
+        x for x in cfg["pending_deletes"]
+        if not (isinstance(x, dict)
+                and _safe_int(x.get("message_id")) == _safe_int(message_id))]
+    if len(cfg["pending_deletes"]) != before:
+        _persist(client)
+
+
+async def handle_raw_message_edit(client, payload):
+    """Uncached-message edits (sent before a restart, or evicted from
+    cache) never reach on_message_edit: without this, editing a link
+    into an old plain message bypasses the rule completely. The raw
+    event has no 'before', so pending-delete records tell a typo edit
+    that keeps the warned link (skip) from a newly added code (count).
+    Returns True if the invite rule handled it."""
+    guild_id = getattr(payload, "guild_id", None)
+    data = getattr(payload, "data", None) or {}
+    if not guild_id or "content" not in data:
+        return False
+    author = data.get("author") or {}
+    if author.get("bot"):
+        return False
+    codes = invite_codes(data.get("content") or "")
+    if not codes:
+        forget_pending(client, guild_id, payload.message_id)
+        return False
+    guild = client.get_guild(guild_id)
+    if guild is None or _safe_int(author.get("id")) == guild.owner_id:
+        return False
+    channel = None
+    if hasattr(guild, "get_channel_or_thread"):
+        channel = guild.get_channel_or_thread(payload.channel_id)
+    if channel is None:
+        channel = client.get_channel(payload.channel_id)
+    if channel is None:
+        try:
+            channel = await client.fetch_channel(payload.channel_id)
+        except Exception:
+            return False
+    try:
+        message = await channel.fetch_message(payload.message_id)
+    except Exception:
+        return False
+    # Info channels (same list as bot.on_message): a member message
+    # there is deleted instantly, link or not, and never counted.
+    _info = ("live-kick-twitch", "free-games", "currency", "weather",
+             "welcome", "promo-games", "updates", "rules", "get-rol",
+             "verify")
+    _names = [(getattr(channel, "name", "") or "").casefold()]
+    _parent = getattr(channel, "parent", None)
+    if _parent is not None:
+        _names.append((getattr(_parent, "name", "") or "").casefold())
+    if message.author.id != guild.owner_id \
+            and any(k in n for n in _names for k in _info):
+        try:
+            await message.delete()
+        except Exception:
+            pass
+        return True
+    cfg = _invite_cfg(client, guild)
+    for item in cfg["pending_deletes"]:
+        if isinstance(item, dict) \
+                and _safe_int(item.get("message_id")) == payload.message_id:
+            known = item.get("codes")
+            if known is None or set(codes) <= set(known):
+                return True   # typo edit keeping the warned link
+            break             # a new code was edited in: count it
+    return await invite_link_check(client, message)
+
+
 async def _delete_pending_once(client):
     now = time.time()
     changed = False
-    for gid, gcfg in list((getattr(client, "config", {}) or {}).items()):
+    config = getattr(client, "config", None)
+    if not isinstance(config, dict):
+        return
+    for gid, gcfg in list(config.items()):
         if not isinstance(gcfg, dict):
             continue
-        cfg = gcfg.get("invite_links") or {}
-        pending = cfg.get("pending_deletes") or []
-        if not pending:
+        cfg = gcfg.get("invite_links")
+        if not isinstance(cfg, dict):
             continue
-        guild = client.get_guild(int(gid)) if str(gid).isdigit() else None
+        pending = cfg.get("pending_deletes")
+        if not isinstance(pending, list) or not pending:
+            continue
+        guild = client.get_guild(_safe_int(gid)) if str(gid).isdigit() \
+            else None
         keep = []
         for item in pending:
-            if float(item.get("delete_at") or 0) > now:
+            if not isinstance(item, dict):
+                changed = True
+                continue
+            if _safe_float(item.get("delete_at"), now) > now:
                 keep.append(item)
                 continue
             changed = True
+            channel_id = _safe_int(item.get("channel_id"))
             channel = None
             if guild is not None:
-                channel = guild.get_channel_or_thread(int(item.get("channel_id") or 0)) \
-                    if hasattr(guild, "get_channel_or_thread") else guild.get_channel(int(item.get("channel_id") or 0))
+                channel = guild.get_channel_or_thread(channel_id) \
+                    if hasattr(guild, "get_channel_or_thread") \
+                    else guild.get_channel(channel_id)
             if channel is None:
-                channel = client.get_channel(int(item.get("channel_id") or 0))
+                channel = client.get_channel(channel_id)
+            if channel is None:
+                # Archived threads leave the cache: fetch before
+                # giving up, or their link stays forever.
+                try:
+                    channel = await client.fetch_channel(channel_id)
+                except Exception:
+                    channel = None
             if channel is None:
                 continue
             try:
-                msg = await channel.fetch_message(int(item.get("message_id") or 0))
-                if INVITE_RE.search(msg.content or ""):
+                msg = await channel.fetch_message(
+                    _safe_int(item.get("message_id")))
+                codes = invite_codes_from_message(msg)
+                # Edited to no invite, or to HERMANOS own invite only:
+                # the message is no longer the warned external link.
+                if codes and guild is not None \
+                        and await _external_codes(client, guild, codes):
+                    await msg.delete()
+                elif codes and guild is None:
                     await msg.delete()
             except discord.NotFound:
                 pass
             except Exception as e:
-                item["tries"] = int(item.get("tries") or 0) + 1
+                item["tries"] = _safe_int(item.get("tries")) + 1
                 if item["tries"] < 3:
                     item["delete_at"] = now + 60
                     keep.append(item)
@@ -334,6 +637,7 @@ async def _delete_pending_once(client):
         cfg["pending_deletes"] = keep
     if changed:
         _persist(client)
+
 
 async def pending_delete_loop(client):
     try:
@@ -543,7 +847,7 @@ def register(bot):
         emb.add_field(name="Cross-channel", value=f">{cfg['max_channels']} channels / {cfg['channel_window_seconds']}s")
         emb.add_field(name="Invite links", value="lien wahd f sa3a, ytmsah mora 15min, tani 9bal sa3a = kick")
         emb.add_field(name="Action", value=cfg["action"].upper())
-        emb.add_field(name="Exempt", value="owner/founder/staff/bots, own invites")
+        emb.add_field(name="Exempt", value="guild owner, Owner/Founder role, bots, own invites (staff NOT exempt)")
         emb.add_field(name="Purge depth", value=f"last {cfg['delete_back_hours']}h")
         await inter.response.send_message(embed=emb, ephemeral=True)
 

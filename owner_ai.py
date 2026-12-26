@@ -893,15 +893,18 @@ async def build_steps(bot, message, data, known):
             if err: errors.append(err); continue
 
             async def run(m=m, reason=reason):
+                # Same full cycle as a direct warn: an AI-plan warn
+                # that only bumped the DB count skipped strip/ban,
+                # Ghadab and Wirata and could grow past 3 forever.
                 import rolesys
-                bot.db.add_warn(g.id, m.id, reason)
-                n = rolesys._warn_count(bot, g, m.id)
-                try:
-                    await rolesys._set_warn_role(g, m, n)()
-                except Exception:
-                    pass
-                await bot.event_log(g, "mod", f"⚠️ Warn {min(n, 3)}/3 (owner via GOGO)", f"{m.mention} — {reason}", 0xE67E22)
-                return f"⚠️ {m.mention} got a warning ({n}): {reason}"
+                n, outcome = await rolesys.give_warn(
+                    bot, g, m, message.channel, reason)
+                if outcome == "protected":
+                    return f"Ma n9darch nwarni {m.mention}, hadak Owner/Founder."
+                if outcome == "failed":
+                    return (f"⚠️ {m.mention} Warn {min(n, 3)}/3, walakin "
+                            "strip/ban ma dazch, chof role dyal GOGO.")
+                return f"⚠️ {m.mention} got a warning ({min(n, 3)}/3): {reason}"
             steps.append({"desc": f"warn {m.display_name}", "confirm": False, "run": run})
         elif t == "timeout":
             m, err = member_of(a)
@@ -1836,76 +1839,165 @@ def confirm_view(guild, on_yes, timeout=120, yes_label="✅ Confirm", no_label="
 
 async def _direct_warn(bot, message, text):
     """adam 2026-12-24: 'warn @x' / '3ti warn l @x' / 'warni @x' /
-    'dir warn l @x' = warn DIRECTLY, no plan, no 'wach hadchi?'."""
+    'dir warn l @x' = warn DIRECTLY, no plan, no 'wach hadchi?'.
+    Only a plain warn order qualifies: negation, questions, reporting,
+    conditionals, a count, or a second action in the same message
+    fall through to the confirm-first AI plan instead of warning
+    someone adam may not have meant, or silently doing half an order."""
     if not is_owner(message.guild, message.author):
         return False
-    low = re.sub(r"<@!?\d+>", " ", text or "").casefold()
-    low = re.sub(r"\s+", " ", low).strip(" .,!?؟")
-    if re.search(r"\b(hayid|hayd|msah|remove|bla|ma\s+twarni|chhal|wach|3lach)\b", low):
+    raw = text or ""
+    low = re.sub(r"<@!?\d+>", " ", raw).casefold()
+    low = re.sub(r"[,;:،]+", " ", low)
+    low = re.sub(r"\s+", " ", low).strip(" .,!?؟-")
+    if re.search(r"\b(hayid|hayad|hiyed|7ayd|7ayad|msah|msa7|remove|bla|"
+                 r"chhal|wach|3lach|kifach|chkon|imta|ila|illa|"
+                 r"ban|banih|baniha|kick\w*|tard\w*|mute\w*|timeout|purge|"
+                 r"joj|jouj|tlata|tlatha|rab3a|[2-9])\b"
+                 r"|\bwla\s+la\b|\bma\s+\w*warni\w*\b"
+                 r"|حيد|مسح|بلا|شحال|واش|علاش|كيفاش|شكون|طرد|حظر", low):
         return False
-    # adam writes it every way: warnih / warnia / waaarn, sift warn,
-    # and the same order in Arabic script. Normalise the warn word
-    # itself (but not the noun "warning") instead of patching phrases.
+    # adam writes it every way: warnih / warnia / waaarn / wranih,
+    # sift warn, tahdir, and the same order in Arabic script.
+    # Normalise the warn word itself (but not past-tense "warned",
+    # which is reporting) instead of patching phrases.
     if not low.startswith("warning"):
-        low = re.sub(r"\bwa+r+n\w*\b", "warn", low)
-    if not re.match(r"^(?:(?:3ti|a3ti|dir|zid|sift|sayft|"
+        low = re.sub(r"\b[nt]?wa+r+n(?!ed\b)\w*\b", "warn", low)
+        low = re.sub(r"\bwran\w*\b", "warn", low)
+    low = re.sub(r"\b(?:ta7dir|tahdir|tahdhir|tahdeer)\w*\b", "warn", low)
+    low = re.sub(r"(?:التحذير|تحذير|وارن)\w*", "warn", low)
+    # Filler adam puts in front of an order is not a different order.
+    while True:
+        stripped = re.sub(r"^(?:a\s+gogo|gogo|yallah|yalla|safi|sf|daba|"
+                          r"please|stp|a\s+sahbi|a\s+khoya)\b[\s,:-]*",
+                          "", low)
+        if stripped == low:
+            break
+        low = stripped
+    # "warn dyal @x ma sahch" / "warn @x ghalat" talks ABOUT a warn.
+    if re.match(r"^warn\s+(?:dyal\w*|ma|ghalat|sah|kbir|sghir)\b", low):
+        return False
+    if not re.match(r"^(?:(?:bghit\w*|khass\w*|khas\w*)\s+)?"
+                    r"(?:(?:3ti|a3ti|dir|zid|sift|sayft|"
                     r"عطي|اعطي|دير|زيد|صيفط|سيفط)\w*\s+)?"
-                    r"(?:lih|l|ليه|ل)?\s*"
-                    r"(?:warn|تحذير|وارن)\b", low):
+                    r"(?:lih|liha|l|ليه|ل)?\s*"
+                    r"warn\b", low):
         return False
     g = message.guild
-    targets = []
-    for m in (message.mentions or []):
-        if m.id not in (bot.user.id, message.author.id) \
-                and all(m.id != t.id for t in targets):
-            targets.append(m)
+    out = []
+    candidates = list(message.mentions or [])
+    if not candidates:
+        # /amr and typed mentions carry the id in the text only.
+        for uid in re.findall(r"<@!?(\d+)>", raw):
+            found = g.get_member(int(uid))
+            if found is not None:
+                candidates.append(found)
+            else:
+                out.append(f"Ma l9itch <@{uid}> f server, ma warnitouch.")
+    targets, seen = [], set()
+    for m in candidates:
+        if m.id in seen:
+            continue
+        seen.add(m.id)
+        if m.id == bot.user.id:
+            continue          # addressing GOGO, or handled below if alone
+        if m.id == message.author.id:
+            out.append("Ma n9darch nwarnik nta a adam, nta Owner.")
+            continue
+        targets.append(m)
     if not targets:
         ref = getattr(getattr(message, "reference", None), "resolved", None)
         author = getattr(ref, "author", None)
-        if author is not None and author.id != bot.user.id:
+        if author is not None and author.id != message.author.id:
             targets = [author]
     if not targets:
-        await message.reply("Warn lmen a adam? Tagih wla reply 3lih.",
-                            allowed_mentions=NO_PINGS)
+        if any(m.id == bot.user.id for m in candidates) and not out:
+            out.append("Ma n9darch nwarni rassi a adam.")
+        elif getattr(message, "role_mentions", None) or \
+                getattr(message, "mention_everyone", False):
+            out.append("Warn kayt3ta l members b tag dyalhom, machi "
+                       "l role wla everyone. Tagihom wahd b wahd.")
+        elif not out:
+            out.append("Warn lmen a adam? Tagih wla reply 3lih.")
+        await _reply_warn(message, out)
         return True
     import rolesys
-    out = []
+    reason = (f"warn by {message.author.display_name} "
+              f"({message.author.id}) via GOGO")
     for m in targets:
-        member = g.get_member(m.id) or m
-        if (getattr(member, "bot", False) or member.id == g.owner_id
-                or member.id in owner_ids(g)
+        member = g.get_member(m.id)
+        if member is None:
+            out.append(f"{m.mention} ma kaynch f server, ma warnitouch.")
+            continue
+        if getattr(member, "bot", False):
+            out.append(f"Ma n9darch nwarni {member.mention}, hadak bot.")
+            continue
+        if (member.id == g.owner_id or member.id in owner_ids(g)
                 or rolesys._is_owner_founder(g, member)):
             out.append(f"Ma n9darch nwarni {member.mention}, hadak Owner/Founder.")
             continue
-        n, outcome = await rolesys.give_warn(
-            bot, g, member, message.channel, "warn by owner via GOGO")
+        try:
+            n, outcome = await rolesys.give_warn(
+                bot, g, member, message.channel, reason)
+        except Exception as e:
+            # One failure (DB locked...) must not silently skip the
+            # rest of the order or leave adam with no answer.
+            bot.log(f"[warn] direct warn failed for {member}: {e}")
+            out.append(f"⚠️ Ma 9dartch nwarni {member.mention} daba, "
+                       "chof Console dyal lbot.")
+            continue
         if outcome == "failed":
             out.append(f"⚠️ {member.mention} Warn {min(n, 3)}/3, walakin strip/ban "
                        "ma dazch, chof role dyal GOGO fou9 roles dyalo.")
+        elif outcome == "warn_norole":
+            out.append(f"Sf, {member.mention} khda **Warn {min(n, 3)}/3** ✅ "
+                       "walakin warn role ma dazch, chof warn roles w "
+                       "role dyal GOGO fou9hom.")
+        elif outcome == "strip_nomember":
+            out.append(f"Sf, {member.mention} khda **Warn 3/3** w thaydo "
+                       "lih roles ✅ walakin ma l9itch role **Member** f server.")
+        elif outcome == "ban":
+            out.append(f"Sf, {member.mention} khda **Warn 3/3** w tbana 🔨")
+        elif outcome in ("protected", "not_member"):
+            out.append(f"Ma warnitch {member.mention}.")
         else:
             out.append(f"Sf, {member.mention} khda **Warn {min(n, 3)}/3** ✅")
-    # Every tagged member is warned and named: chunk the reply instead
-    # of truncating it (a silent partial order is what adam hates).
+    await _reply_warn(message, out)
+    return True
+
+
+async def _reply_warn(message, lines):
+    """Every tagged member is named: chunk instead of truncating (a
+    silent partial order is what adam hates). A failed reply must not
+    fall through to the AI and warn everybody a second time."""
     chunk = ""
-    for line in out:
+    chunks = []
+    for line in lines:
         if chunk and len(chunk) + 1 + len(line) > 1900:
-            await message.reply(chunk, allowed_mentions=NO_PINGS)
+            chunks.append(chunk)
             chunk = line
         else:
             chunk = f"{chunk}\n{line}" if chunk else line
     if chunk:
-        await message.reply(chunk, allowed_mentions=NO_PINGS)
-    return True
-
+        chunks.append(chunk)
+    for part in chunks:
+        try:
+            await message.reply(part, allowed_mentions=NO_PINGS)
+        except Exception:
+            pass
 
 # ---------------------------------------------------------------- the owner's message
 async def owner_command(bot, message, text, in_gogo):
+    global _BOT
+    _BOT = bot          # ownerperms must work before any chat message
     g = message.guild
+    # Direct warn first, outside the 1s anti-spam gate: adam warning
+    # two members in two quick messages lost the second order silently.
+    if await _direct_warn(bot, message, text):
+        return True
     if time.time() - _last_cmd.get(g.id, 0) < 1:
         return False
     _last_cmd[g.id] = time.time()
-    if await _direct_warn(bot, message, text):
-        return True
     follow = _followup_role_data(bot, message, text)   # "wali haydhom lih"
     mass = None if follow else _mass_dm_content(text)  # code-detected: no AI can refuse it
     _ub = re.search(r"(?:hayid|hayd|hiyad|unban|deban|debanitih|raj3ou|raj3o)\b[^\n]*?\b(?:ban|lhada|lih)?\s*([A-Za-z0-9_.]{2,}|\d{17,20})?", text or "", re.I) if re.search(r"unban|deban|hayi?d\s+ban|ban\s+lhada", text or "", re.I) else None
@@ -2045,7 +2137,8 @@ def _save_role_record(bot, guild, member):
 
 
 def _register_slash(bot):
-    global _slash_done
+    global _slash_done, _BOT
+    _BOT = bot
     if _slash_done:
         return
     _slash_done = True

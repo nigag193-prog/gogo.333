@@ -32,3 +32,5 @@ backups/
 
 # Adam's own voice recordings live only on his host, never in GitHub
 sounds/
+delete_guard_snap.json*
+lockdown_*.json
