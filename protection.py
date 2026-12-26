@@ -890,7 +890,18 @@ async def _delete_punish(bot, guild, who, what, event_ts=None):
             rec["incidents"] = []
         if last > now + 300:
             last = 0              # future timestamp: never burst-locked
-        burst = bool(last) and now - last < 120
+        # Roles regained since the strip = a NEW incident, even inside
+        # 120s: adam re-roles his alt and deletes again to test the
+        # kick, and time alone called that "same incident" (no kick).
+        # Only strippable roles prove regain: a managed (booster) or
+        # above-GOGO role was never removed, so its presence proves
+        # nothing. A strip that failed also lands here: he still has
+        # his roles and kept deleting, so escalate to kick.
+        member = guild.get_member(who.id)
+        regained = bool(member is not None and guild.me is not None and any(
+            not r.is_default() and not r.managed and r < guild.me.top_role
+            for r in member.roles))
+        burst = bool(last) and now - last < 120 and not regained
         rec["burst_n"] = int(rec.get("burst_n") or 0) + 1 if burst else 1
         if not burst:
             rec["count"] += 1
