@@ -2625,10 +2625,10 @@ def register(bot):
             who = await _role_executor(guild, after,
                                        {r.id for r in dangerous_added})
             if who is not None and who.id != after.id:
-                # adam: staff may give roles below their own top role
+                # adam configured role permissions himself: Discord decides
+                # who may grant; only Owner/Founder roles stay blocked
                 dangerous_added = [r for r in dangerous_added
-                                   if _is_owner_founder_role(r)
-                                   or r >= who.top_role]
+                                   if _is_owner_founder_role(r)]
             if dangerous_added and who is not None and not _delete_exempt(bot, guild, who):
                 try:
                     await after.remove_roles(
