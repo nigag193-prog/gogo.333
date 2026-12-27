@@ -2410,6 +2410,29 @@ async def soundboard_guard(bot, sound, kind):
                          "sound ma kayrja3ch bohdo.")
 
 
+_soundboard_hits = {}
+
+async def soundboard_spam_guard(bot, effect):
+    member = getattr(effect, "member", None)
+    guild = getattr(effect, "guild", None)
+    if member is None or guild is None or member.bot:
+        return
+    if getattr(effect, "sound", None) is None:
+        return
+    if _delete_exempt(bot, guild, member):
+        return
+    now = time.time()
+    hits = [t for t in _soundboard_hits.get(member.id, []) if now - t < 60]
+    hits.append(now)
+    _soundboard_hits[member.id] = hits
+    if len(hits) > 3:
+        _soundboard_hits[member.id] = []
+        try:
+            await member.move_to(None, reason="GOGO: soundboard spam")
+        except Exception:
+            pass
+
+
 async def member_update_redteam(bot, before, after):
     """Mass timeout / nickname impersonation by one executor."""
     guild = after.guild
@@ -2725,6 +2748,7 @@ def register(bot):
         ("on_soundboard_sound_delete", lambda x: soundboard_guard(bot, x, "delete")),
         ("on_member_update", lambda b, a: member_update_redteam(bot, b, a)),
         ("on_member_unban", lambda g, u: member_unban_guard(bot, g, u)),
+        ("on_voice_channel_effect", lambda e: soundboard_spam_guard(bot, e)),
     )
     add_listener = getattr(bot, "add_listener", None)
     for _name, _fn in _extra:
