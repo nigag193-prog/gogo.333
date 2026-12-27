@@ -2383,8 +2383,6 @@ async def role_create_guard(bot, role):
     guild = role.guild
     if not _enabled(bot, guild.id) or role.managed or role.is_default():
         return
-    if not _perm_names(role.permissions) and not _looks_owner_founder_role(role):
-        return
     who, _s = await _redteam_executor(guild, "role_create", role.id)
     if who is None or _delete_exempt(bot, guild, who):
         return
@@ -2392,11 +2390,11 @@ async def role_create_guard(bot, role):
     _mark_own_delete("role", guild.id, role.id)
     try:
         await role.delete(reason=f"role guard: dangerous role by {who}")
-        result = "msaaht role lkhatir li tsawb."
+        result = "msaahto. Ma3andekch lha9 tsawb role, gha mol server w GOGO."
     except Exception as e:
-        result = f"ma 9dartch nmsah role lkhatir ({e})."
+        result = f"ma 9dartch nmsah role ({e})."
     await _redteam_alert(bot, guild, who,
-                         f"sawb role khatir **{role.name}**", result)
+                         f"sawb role **{role.name}**", result)
 
 
 async def soundboard_guard(bot, sound, kind):
@@ -2582,8 +2580,21 @@ def register(bot):
         _snap_channel(after)
 
     async def ch_create(ch):
-        _snap_channel(ch)
         await _record(bot, ch.guild, "channel_create", ch.id)
+        if _enabled(bot, ch.guild.id):
+            who, _s = await _redteam_executor(ch.guild, "channel_create", ch.id)
+            if who is not None and not _delete_exempt(bot, ch.guild, who):
+                _own_mark("channel", ch.guild.id, ch.id)
+                _mark_own_delete("channel", ch.guild.id, ch.id)
+                try:
+                    await ch.delete(reason=f"channel guard: created by {who}")
+                    result = "msaahto. Ma3andekch lha9 tsawb channel, gha mol server w GOGO."
+                except Exception as e:
+                    result = f"ma 9dartch nmsah channel ({e})."
+                await _redteam_alert(bot, ch.guild, who,
+                                     f"sawb channel **{ch.name}**", result)
+                return
+        _snap_channel(ch)
 
     async def role_delete(role):
         await role_delete_guard(bot, role)
