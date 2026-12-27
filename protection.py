@@ -2379,6 +2379,18 @@ async def scheduled_event_guard(bot, event, kind):
 
 
 
+async def _tell_creator(bot, guild, who, what):
+    """adam 2026-12-27: li sawb channel/role ytgalo ma3andoch lha9.
+    DM lih howa, machi gha log l owner."""
+    if who is None or getattr(who, "bot", False):
+        return
+    try:
+        await who.send(
+            f"Ma3andekch lha9 tsawb {what} f **{guild.name}**, "
+            f"gha mol server w GOGO. Msaahto.")
+    except Exception as e:
+        bot.log(f"[creation-guard] DM l {who} ma wsaltch: {e}")
+
 async def role_create_guard(bot, role):
     guild = role.guild
     if not _enabled(bot, guild.id) or role.managed or role.is_default():
@@ -2393,6 +2405,7 @@ async def role_create_guard(bot, role):
         result = "msaahto. Ma3andekch lha9 tsawb role, gha mol server w GOGO."
     except Exception as e:
         result = f"ma 9dartch nmsah role ({e})."
+    await _tell_creator(bot, guild, who, f"role **{role.name}**")
     await _redteam_alert(bot, guild, who,
                          f"sawb role **{role.name}**", result)
 
@@ -2411,6 +2424,9 @@ async def soundboard_guard(bot, sound, kind):
 
 
 _soundboard_hits = {}
+_soundboard_punishing = set()
+_soundboard_locks = {}
+
 
 async def soundboard_spam_guard(bot, effect):
     member = getattr(effect, "member", None)
@@ -2419,68 +2435,147 @@ async def soundboard_spam_guard(bot, effect):
         return
     if getattr(effect, "sound", None) is None:
         return
+    if not _enabled(bot, guild.id):
+        return
     if _delete_exempt(bot, guild, member):
         return
+    if member.id in _soundboard_punishing:
+        return  # deja kayt3a9ab: ma tbdach 3i9ab tani fou9 l-awwal
     now = time.time()
     hits = [t for t in _soundboard_hits.get(member.id, []) if now - t < 60]
     hits.append(now)
     _soundboard_hits[member.id] = hits
     if len(hits) > 3:
         _soundboard_hits[member.id] = []
+        _soundboard_punishing.add(member.id)
         asyncio.create_task(_soundboard_punish(bot, guild, member))
 
 
 async def _soundboard_punish(bot, guild, member):
-    empty = [c for c in guild.voice_channels
-             if not [m for m in c.members if not m.bot]]
-    if not empty or member.voice is None:
-        return
-    cell = empty[0]
+    # Wahd 3i9ab f lwa9t f guild: jouj ghadi yt9atlo 3la voice_client wahd.
+    lock = _soundboard_locks.setdefault(guild.id, asyncio.Lock())
     try:
-        await member.move_to(cell, reason="GOGO: soundboard punishment")
-    except Exception:
+        async with lock:
+            await _soundboard_punish_locked(bot, guild, member)
+    finally:
+        _soundboard_punishing.discard(member.id)
+
+
+async def _soundboard_punish_locked(bot, guild, member):
+    if member.voice is None or member.voice.channel is None:
+        bot.log(f"[soundboard] {member} khraj mn voice, 3i9ab twa9af")
         return
-    sounds = list(getattr(guild, "soundboard_sounds", []) or [])
+    origin = member.voice.channel
+    afk = getattr(guild, "afk_channel", None)
+    me = getattr(guild, "me", None)
+
+    def usable(c):
+        if afk is not None and c.id == afk.id:
+            return False
+        if [m for m in c.members if not m.bot]:
+            return False
+        if me is not None:
+            perms = c.permissions_for(me)
+            if not (perms.connect and perms.speak
+                    and getattr(perms, "use_soundboard", True)):
+                return False
+        return c.permissions_for(member).connect
+
+    cells = sorted((c for c in guild.voice_channels if usable(c)),
+                   key=lambda c: c.position)
+    if not cells:
+        bot.log(f"[soundboard] {member} dar ktar mn 3, walakin ma kayn "
+                f"hta voice khawi GOGO y9dar ydkhol lih w ytla9 fih")
+        return
+    cell = cells[0]
+    sounds = [x for x in (getattr(guild, "soundboard_sounds", []) or [])
+              if getattr(x, "available", True) is not False]
     if not sounds:
         try:
-            sounds = list(await guild.fetch_soundboard_sounds())
-        except Exception:
+            sounds = [x for x in await guild.fetch_soundboard_sounds()
+                      if getattr(x, "available", True) is not False]
+        except Exception as e:
+            bot.log(f"[soundboard] ma 9dartch njib sounds: {e}")
             sounds = []
+    if not sounds:
+        bot.log("[soundboard] server ma fih ta sound, 3i9ab ma bda")
+        return
+    try:
+        await member.move_to(cell, reason="GOGO: soundboard punishment")
+    except Exception as e:
+        bot.log(f"[soundboard] ma 9dartch njar {member} l {cell.name}: {e}")
+        return
     vc = guild.voice_client
     home = vc.channel if vc is not None else None
+    played = 0
     try:
         if vc is None:
             vc = await cell.connect(timeout=15)
         elif vc.channel.id != cell.id:
             await vc.move_to(cell)
+        try:
+            await guild.change_voice_state(channel=cell, self_mute=False,
+                                           self_deaf=False)
+        except Exception:
+            pass
+        await asyncio.sleep(1)
+        bot.log(f"[soundboard] 3i9ab {member} f {cell.name}: "
+                f"{len(sounds)} sounds")
         returns = 0
-        for s in sounds:
-            while member.voice is None or member.voice.channel.id != cell.id:
+        for snd in sounds:
+            while True:
+                if member.voice is None or member.voice.channel is None:
+                    bot.log(f"[soundboard] {member} disconnecta kamel, "
+                            f"GOGO ma y9darch yrja3o b force")
+                    return
+                if member.voice.channel.id == cell.id:
+                    break
                 if returns >= 3:
+                    bot.log(f"[soundboard] {member} mcha 3 marrat, "
+                            f"GOGO khallih")
                     return
                 returns += 1
                 try:
-                    await member.move_to(cell, reason="GOGO: soundboard punishment return")
-                except Exception:
+                    await member.move_to(
+                        cell, reason="GOGO: soundboard punishment return")
+                except Exception as e:
+                    bot.log(f"[soundboard] return {returns} l {member} "
+                            f"fchal: {e}")
                     return
                 await asyncio.sleep(1)
             try:
-                await cell.send_sound(s)
+                await cell.send_sound(snd)
+                played += 1
+            except Exception as e:
+                bot.log(f"[soundboard] sound "
+                        f"{getattr(snd, 'name', snd)} fchal: {e}")
+                if played == 0:
+                    break  # nafs lmochkil ghadi ytih 3la kolchi
+            await asyncio.sleep(4)
+    except Exception as e:
+        bot.log(f"[soundboard] 3i9ab {member} fchal: {e}")
+        if played == 0 and member.voice is not None \
+                and member.voice.channel is not None \
+                and member.voice.channel.id == cell.id:
+            try:
+                await member.move_to(origin,
+                                     reason="GOGO: soundboard punish failed")
             except Exception:
                 pass
-            await asyncio.sleep(4)
-    except Exception:
-        pass
     finally:
         vc = guild.voice_client
-        if vc is not None:
+        # Gha ila baqi f cell: ila adam harrak GOGO l blasa akhra
+        # wast l3i9ab, ma nrja3ouch b force.
+        if vc is not None and vc.channel is not None \
+                and vc.channel.id == cell.id:
             try:
                 if home is None:
                     await vc.disconnect(force=True)
                 elif home.id != cell.id:
                     await vc.move_to(home)
-            except Exception:
-                pass
+            except Exception as e:
+                bot.log(f"[soundboard] rjou3 GOGO mn {cell.name} fchal: {e}")
+    bot.log(f"[soundboard] 3i9ab {member} sala: {played}/{len(sounds)} sounds")
 
 
 async def member_update_redteam(bot, before, after):
@@ -2664,6 +2759,8 @@ def register(bot):
                     result = "msaahto. Ma3andekch lha9 tsawb channel, gha mol server w GOGO."
                 except Exception as e:
                     result = f"ma 9dartch nmsah channel ({e})."
+                await _tell_creator(bot, ch.guild, who,
+                                    f"channel **{ch.name}**")
                 await _redteam_alert(bot, ch.guild, who,
                                      f"sawb channel **{ch.name}**", result)
                 return
