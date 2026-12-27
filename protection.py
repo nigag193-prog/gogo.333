@@ -2427,10 +2427,60 @@ async def soundboard_spam_guard(bot, effect):
     _soundboard_hits[member.id] = hits
     if len(hits) > 3:
         _soundboard_hits[member.id] = []
+        asyncio.create_task(_soundboard_punish(bot, guild, member))
+
+
+async def _soundboard_punish(bot, guild, member):
+    empty = [c for c in guild.voice_channels
+             if not [m for m in c.members if not m.bot]]
+    if not empty or member.voice is None:
+        return
+    cell = empty[0]
+    try:
+        await member.move_to(cell, reason="GOGO: soundboard punishment")
+    except Exception:
+        return
+    sounds = list(getattr(guild, "soundboard_sounds", []) or [])
+    if not sounds:
         try:
-            await member.move_to(None, reason="GOGO: soundboard spam")
+            sounds = list(await guild.fetch_soundboard_sounds())
         except Exception:
-            pass
+            sounds = []
+    vc = guild.voice_client
+    home = vc.channel if vc is not None else None
+    try:
+        if vc is None:
+            vc = await cell.connect(timeout=15)
+        elif vc.channel.id != cell.id:
+            await vc.move_to(cell)
+        returns = 0
+        for s in sounds:
+            while member.voice is None or member.voice.channel.id != cell.id:
+                if returns >= 3:
+                    return
+                returns += 1
+                try:
+                    await member.move_to(cell, reason="GOGO: soundboard punishment return")
+                except Exception:
+                    return
+                await asyncio.sleep(1)
+            try:
+                await cell.send_sound(s)
+            except Exception:
+                pass
+            await asyncio.sleep(4)
+    except Exception:
+        pass
+    finally:
+        vc = guild.voice_client
+        if vc is not None:
+            try:
+                if home is None:
+                    await vc.disconnect(force=True)
+                elif home.id != cell.id:
+                    await vc.move_to(home)
+            except Exception:
+                pass
 
 
 async def member_update_redteam(bot, before, after):
