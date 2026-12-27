@@ -173,8 +173,15 @@ async def prank_now(bot, guild, member, times=5, sounds=2):
             f"dkhalt 3ando w tla9t {played} sawt w khrajt.")
 
 
-async def play_named(bot, guild, names):
-    channel = max(guild.voice_channels, key=lambda c: len([m for m in c.members if not m.bot]), default=None)
+async def play_named(bot, guild, names, member=None):
+    # adam's own voice first: he ordered it to hear it, not the busiest room
+    channel = None
+    if member is not None:
+        m = guild.get_member(member.id) or member
+        if getattr(m, "voice", None) is not None:
+            channel = m.voice.channel
+    if channel is None:
+        channel = max(guild.voice_channels, key=lambda c: len([m for m in c.members if not m.bot]), default=None)
     if channel is None or not [m for m in channel.members if not m.bot]:
         return "❌ Ma kayn ta wahd f voice daba."
     played = []

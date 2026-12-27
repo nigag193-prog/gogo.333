@@ -1292,7 +1292,7 @@ async def build_steps(bot, message, data, known):
             names = [n for n in a.get("names", []) if n in ("tarhib", "majmo3in", "fi9")]
             async def run(names=names):
                 import voiceprank as _vp
-                return await _vp.play_named(bot, g, names)
+                return await _vp.play_named(bot, g, names, message.author)
             steps.append({"desc": f"dkhol l voice w tla9 {', '.join(names)} bla ma tmove ta wahd",
                           "confirm": False, "run": run})
         elif t == "voice_troll":
@@ -2020,7 +2020,8 @@ async def owner_command(bot, message, text, in_gogo):
         data, known = {"is_command": True, "reply": "", "actions": [
             {"type": "channel_access", "role": "*", "scope": cid, "send": False} for cid in _ch_ids]}, set()
     _snd = [n for n in ("tarhib", "majmo3in", "fi9") if n in (text or "").casefold() or (n == "majmo3in" and "mjam3in" in (text or "").casefold())]
-    if _snd and re.search(r"tla9|dkhal|dkhol|sma3", text or "", re.I) and not follow and not mass and not _ub and not _nafs:
+    _snd_neg = bool(re.search(r"\bma\s*(?:tla9|dkhal|dkhol|sma3)\w*ch\b|\bma(?:tla9|dkhal|dkhol|sma3)\w*ch\b", text or "", re.I))
+    if _snd and not _snd_neg and re.search(r"\b(?:tla9|dkhal|dkhol|sma3)(?![a-z])", text or "", re.I) and not follow and not mass and not _ub and not _nafs:
         data, known = {"is_command": True, "reply": "", "actions": [{"type": "play_sounds", "names": _snd}]}, set()
     _sb = bool(re.search(r"soundboard|sondbord|sound bord", text or "", re.I)) and not re.search(r"ma\s+tla9|matla9", text or "", re.I)
     if _sb and not _snd and not follow and not mass and not _ub and not _nafs:

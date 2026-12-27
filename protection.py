@@ -427,6 +427,16 @@ def _is_owner_founder_role(role):
                      "hr founder", "مؤسس", "اونر", "أونر")
 
 
+def _looks_owner_founder_role(role):
+    """Grant/create guard only: a role NAMED like Owner/Founder in any
+    styling (Co-Owner, Owner | HERMANOS) must not be handed out by staff.
+    Authority checks keep the exact _is_owner_founder_role above, so a
+    'Founder Fan' holder gains no power from this wider name match."""
+    plain = re.sub(r"[^\w ]", " ", re.sub(r"\[.*?\]", " ", role.name)).strip().lower()
+    tokens = set(plain.split())
+    return bool(tokens & {"owner", "founder", "fonder", "coowner", "مؤسس", "اونر", "أونر"})
+
+
 def role_remover_allowed(bot, guild, user):
     """Who may take a protected role away: the owner, the bot itself (= the owner via GOGO), GOGO_ADMIN_IDS
     and members that hold an Owner / Founder role."""
@@ -2373,7 +2383,7 @@ async def role_create_guard(bot, role):
     guild = role.guild
     if not _enabled(bot, guild.id) or role.managed or role.is_default():
         return
-    if not _perm_names(role.permissions) and not _is_owner_founder_role(role):
+    if not _perm_names(role.permissions) and not _looks_owner_founder_role(role):
         return
     who, _s = await _redteam_executor(guild, "role_create", role.id)
     if who is None or _delete_exempt(bot, guild, who):
@@ -2620,7 +2630,7 @@ def register(bot):
                  and not r.is_default() and not r.managed]
         dangerous_added = [r for r in added
                            if _perm_names(r.permissions)
-                           or _is_owner_founder_role(r)]
+                           or _looks_owner_founder_role(r)]
         if dangerous_added and _enabled(bot, guild.id):
             who = await _role_executor(guild, after,
                                        {r.id for r in dangerous_added})
@@ -2628,7 +2638,7 @@ def register(bot):
                 # adam configured role permissions himself: Discord decides
                 # who may grant; only Owner/Founder roles stay blocked
                 dangerous_added = [r for r in dangerous_added
-                                   if _is_owner_founder_role(r)]
+                                   if _looks_owner_founder_role(r)]
             if dangerous_added and who is not None and not _delete_exempt(bot, guild, who):
                 try:
                     await after.remove_roles(
