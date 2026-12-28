@@ -1705,9 +1705,8 @@ async def channel_update_guard(bot, before, after):
             break
     if who is not None and _delete_exempt(bot, guild, who):
         return
-    # unknown executor: revert anyway, change itself is evidence;
-    # guild-owner edit with missing audit entry would revert too,
-    # View Audit Log is mandatory (self-check alerts adam)
+    if who is None:
+        return
     _own_channel_changes.add(after.id)
     try:
         kw = {"name": before.name, "overwrites": before.overwrites,
