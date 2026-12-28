@@ -365,8 +365,14 @@ def _exempt(bot, guild, user):
 async def _executor(guild, kind, target_id):
     # paginated shared audit scan (limit=1000): flooding audit entries
     # cannot push a ban/kick/create entry out of a limit=8 look
+    # ban/kick target is a user id, reused on rejoin: a stale entry from
+    # adam's earlier kick of the same member must not exempt an attacker
+    # kicking/banning them again inside the window (create/delete ids
+    # are unique, no min_ts needed there)
+    min_ts = time.time() - 5 if kind in ("ban", "kick") else None
     user, _ts, _status = await _audit_lookup(
-        guild, _ACTIONS[kind], target_id, window=300, delays=(1.2, 3.0))
+        guild, _ACTIONS[kind], target_id, window=300, delays=(1.2, 3.0),
+        min_ts=min_ts)
     return user
 
 
@@ -450,12 +456,15 @@ def role_remover_allowed(bot, guild, user):
 
 
 async def _role_executor(guild, member, removed_ids):
+    started = datetime.now(timezone.utc)
     for delay in (1.2, 3.0):                                           # the audit-log entry can be late
         await asyncio.sleep(delay)
         try:
             async for e in guild.audit_logs(limit=100, action=discord.AuditLogAction.member_role_update):
                 if (datetime.now(timezone.utc) - e.created_at).total_seconds() > 30:
                     break
+                if (started - e.created_at).total_seconds() > 5:
+                    continue   # stale: previous grant/remove on same member
                 if getattr(e.target, "id", None) != member.id:
                     continue
                 changed = {r.id for r in (getattr(e.before, "roles", None) or [])}
@@ -2034,7 +2043,14 @@ async def _redteam_executor(guild, action_name, target_id, window=120):
     action = getattr(discord.AuditLogAction, action_name, None)
     if action is None:
         return None, "missing"
-    min_ts = time.time() - 5 if action_name.endswith("_update") else None
+    # reused targets, not only *_update: purge targets a channel, ban/
+    # kick/unban/bot_add/prune target a user who can rejoin -- a stale
+    # entry by adam inside the window would exempt the attacker (or
+    # blame adam for a voluntary leave after his earlier kick)
+    reused = action_name.endswith("_update") or action_name in (
+        "message_bulk_delete", "ban", "kick", "unban", "bot_add",
+        "member_prune")
+    min_ts = time.time() - 5 if reused else None
     user, _ts, status = await _audit_lookup(guild, action, target_id,
                                             window=window, min_ts=min_ts)
     return user, status
