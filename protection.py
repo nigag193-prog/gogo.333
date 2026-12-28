@@ -490,7 +490,13 @@ def _hook(bot, name, fn):
 # ---------------------------------------------------------------- register
 
 # --- channel guard + anti-raid (adam 2026-12-15, Route Himaya 2+3) ---------
-_own_channel_changes = set()
+# channel_id -> (expiry monotonic, fingerprint of the state GOGO itself
+# reverted to). The gateway event for GOGO's own revert can arrive AFTER
+# the edit call returns; a plain set discarded in finally lost that race
+# and the guard reverted its own revert until Discord 429 (2026-12-28).
+# Matching the fingerprint (not just the id) means an attacker's NEW
+# change inside the window is still handled, never shielded.
+_own_channel_changes = {}
 _raid_hits = {}
 
 
@@ -1683,31 +1689,70 @@ async def reconcile_offline(bot, guild):
         bot.log(f"[guard] offline reconcile restored {done} in {guild.name}")
 
 
+_CHANNEL_FIELDS = ("name", "topic", "nsfw", "slowmode_delay", "bitrate",
+                   "user_limit", "position", "category_id")
+
+
+def _channel_fingerprint(ch):
+    ows = []
+    for target, ow in (getattr(ch, "overwrites", {}) or {}).items():
+        try:
+            allow, deny = ow.pair()
+            ows.append((target.id, allow.value, deny.value))
+        except Exception:
+            ows.append((getattr(target, "id", 0), repr(ow), ""))
+    return (tuple(getattr(ch, f, None) for f in _CHANNEL_FIELDS),
+            tuple(sorted(ows)))
+
+
 async def channel_update_guard(bot, before, after):
     """Renamed / re-permissioned / moved channel is put back unless
-    guild-owner account or GOGO (Owner/Founder role can be hacked)."""
+    guild-owner account or GOGO (Owner/Founder role can be hacked).
+
+    Unknown executor splits two ways (adam 2026-12-28, "kifach
+    mayraja3ch"): audit log FORBIDDEN (no View Audit Log) = leave it
+    and alert, reverting blind would also undo adam's own renames.
+    Audit log readable but entry MISSING after the lookup delays =
+    revert once; the revert's own gateway event is recognised by the
+    fingerprint of the restored state, so it cannot loop into 429,
+    while a different new change is still handled."""
     guild = after.guild
-    if not _enabled(bot, guild.id) or after.id in _own_channel_changes:
+    if not _enabled(bot, guild.id):
         return
-    _fields = ("name", "topic", "nsfw", "slowmode_delay", "bitrate",
-               "user_limit", "position", "category_id")
+    own = _own_channel_changes.get(after.id)
+    if own is not None:
+        if time.monotonic() > own[0]:
+            _own_channel_changes.pop(after.id, None)
+        elif _channel_fingerprint(after) == own[1]:
+            return                      # GOGO's own revert landing
     if before.overwrites == after.overwrites and all(
-            getattr(before, f, None) == getattr(after, f, None) for f in _fields):
+            getattr(before, f, None) == getattr(after, f, None)
+            for f in _CHANNEL_FIELDS):
         return
-    who = None
+    who, status = None, "missing"
     for _act_name in ("channel_update", "overwrite_create",
                       "overwrite_update", "overwrite_delete"):
         _act = getattr(discord.AuditLogAction, _act_name, None)
         if _act is None:
             continue
-        who = await _channel_executor(guild, _act, after.id, window=60)
-        if who is not None:
+        who, _ts, status = await _audit_lookup(guild, _act, after.id,
+                                               window=60)
+        if who is not None or status == "forbidden":
             break
     if who is not None and _delete_exempt(bot, guild, who):
         return
-    if who is None:
+    if who is None and status == "forbidden":
+        bot.log(f"[channelguard] ? changed #{before.name}: "
+                f"no View Audit Log, left as is")
+        await _alert_owner(bot, guild,
+                           f"🛡️ Channel **#{before.name}** tbadal w ma "
+                           f"3andich View Audit Log bach na3raf chkoun, "
+                           f"khallito kima howa. 3ti GOGO View Audit Log "
+                           f"bach yrja3 tbadilat li machi dyalek.",
+                           "channel-unknown")
         return
-    _own_channel_changes.add(after.id)
+    _own_channel_changes[after.id] = (time.monotonic() + 120,
+                                      _channel_fingerprint(before))
     try:
         kw = {"name": before.name, "overwrites": before.overwrites,
               "position": before.position}
@@ -1717,19 +1762,19 @@ async def channel_update_guard(bot, before, after):
         if getattr(before, "category_id", None) != getattr(after, "category_id", None):
             kw["category"] = guild.get_channel(before.category_id) \
                 if before.category_id else None
-        await after.edit(reason=f"channel guard: {who} changed it", **kw)
+        await after.edit(reason=f"channel guard: {who or '?'} changed it",
+                         **kw)
         result = "rja3to kima kan."
     except Exception as e:
+        _own_channel_changes.pop(after.id, None)
         result = f"ma 9dartch n-rja3o ({e})"
-    finally:
-        _own_channel_changes.discard(after.id)
     bot.log(f"[channelguard] {who or '?'} changed #{before.name}: {result}")
     await _guard_log(bot, guild, "🛡️ Channel guard",
                      f"{who.mention if who else '?'} badal **#{before.name}**. {result}")
     if who is None:
         await _alert_owner(bot, guild,
                            f"🛡️ Channel **#{before.name}** tbadal w ma 3raftch "
-                           f"chkoun (audit log?). {result} Chouf View Audit Log.",
+                           f"chkoun (audit log ma gal walou). {result}",
                            "channel-unknown")
 
 
