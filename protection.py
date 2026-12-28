@@ -1962,13 +1962,63 @@ _webhook_snap = {}      # guild_id -> {webhook_id: dict}
 _redteam_hits = {}      # (guild_id, user_id, kind) -> [monotonic]
 
 
-def _own_mark(kind, guild_id, target_id):
-    _own_redteam[(guild_id, kind, target_id)] = time.time()
+def _own_mark(kind, guild_id, target_id, fingerprint=None):
+    _own_redteam[(guild_id, kind, target_id)] = (time.time(), fingerprint)
 
 
 def _own_recent(kind, guild_id, target_id):
-    ts = _own_redteam.get((guild_id, kind, target_id))
-    return bool(ts) and time.time() - ts < 120
+    entry = _own_redteam.get((guild_id, kind, target_id))
+    if not entry:
+        return False
+    ts = entry[0] if isinstance(entry, tuple) else entry
+    return time.time() - ts < 120
+
+
+def _own_is_own_event(kind, guild_id, target_id, fingerprint):
+    """True only for the gateway event of GOGO's own revert landing
+    (state == the restored fingerprint). A plain 120s id window also
+    shielded an attacker who re-changed the same role/guild/thread
+    right after GOGO reverted it: the second change stood forever
+    (audit 2026-12-28, same pattern channel guard fixed that morning).
+    A different new state is never shielded."""
+    entry = _own_redteam.get((guild_id, kind, target_id))
+    if not entry or not isinstance(entry, tuple):
+        return False
+    ts, stored = entry
+    if time.time() - ts >= 120:
+        _own_redteam.pop((guild_id, kind, target_id), None)
+        return False
+    return stored is not None and fingerprint == stored
+
+
+def _role_fingerprint(role):
+    return (getattr(role, "name", None), getattr(role, "hoist", None),
+            getattr(role, "mentionable", None),
+            getattr(role, "position", None),
+            getattr(getattr(role, "permissions", None), "value", None),
+            getattr(getattr(role, "color", None), "value", None))
+
+
+_GUILD_SIMPLE = ("name", "description", "verification_level",
+                 "explicit_content_filter", "default_notifications",
+                 "afk_timeout", "preferred_locale", "mfa_level")
+_GUILD_CHANNELS = ("afk_channel", "system_channel", "rules_channel",
+                   "public_updates_channel")
+_GUILD_ASSETS = ("icon", "banner", "splash", "discovery_splash")
+
+
+def _guild_fingerprint(guild):
+    return (tuple(getattr(guild, f, None) for f in _GUILD_SIMPLE),
+            tuple(getattr(getattr(guild, f, None), "id", None)
+                  for f in _GUILD_CHANNELS),
+            tuple(getattr(getattr(guild, f, None), "key", None)
+                  for f in _GUILD_ASSETS))
+
+
+def _thread_fingerprint(thread):
+    return (getattr(thread, "name", None),
+            getattr(thread, "archived", None),
+            getattr(thread, "locked", None))
 
 
 async def _redteam_executor(guild, action_name, target_id, window=120):
@@ -2003,8 +2053,11 @@ def _perm_names(perms):
 
 async def role_update_guard(bot, before, after):
     guild = after.guild
-    if not _enabled(bot, guild.id) or _own_recent("role", guild.id, after.id):
+    if not _enabled(bot, guild.id):
         return
+    if _own_is_own_event("role", guild.id, after.id,
+                         _role_fingerprint(after)):
+        return                      # GOGO's own revert landing
     fields = ("name", "hoist", "mentionable", "position")
     changed = [f for f in fields
                if getattr(before, f, None) != getattr(after, f, None)]
@@ -2017,9 +2070,21 @@ async def role_update_guard(bot, before, after):
         changed.append("color")
     if not changed:
         return
-    who, _status = await _redteam_executor(guild, "role_update", after.id)
-    if who is None or _delete_exempt(bot, guild, who):
+    who, status = await _redteam_executor(guild, "role_update", after.id)
+    if who is not None and _delete_exempt(bot, guild, who):
         return
+    if who is None and status == "forbidden":
+        # No View Audit Log: reverting blind would undo adam's own role
+        # edits too. Leave it, but never silently (was: silent return,
+        # so even a permission escalation stood with no alert).
+        await _redteam_alert(
+            bot, guild, None,
+            f"badal role **{before.name}** ({', '.join(changed)})",
+            "khallito kima howa: ma 3andich View Audit Log bach "
+            "na3raf chkoun. 3ti GOGO View Audit Log.")
+        return
+    # who None + audit readable but entry missing: revert once, like
+    # channel guard; the fingerprint stops GOGO's own event looping.
     escalated = _perm_names(after.permissions) - _perm_names(before.permissions)
     kw = {}
     if "name" in changed and not after.is_default():
@@ -2032,16 +2097,16 @@ async def role_update_guard(bot, before, after):
         kw["hoist"] = before.hoist
     if "mentionable" in changed:
         kw["mentionable"] = before.mentionable
-    _own_mark("role", guild.id, after.id)
+    _own_mark("role", guild.id, after.id, _role_fingerprint(before))
     result = "rja3t role kima kan."
     try:
         if kw:
-            await after.edit(reason=f"role guard: {who} changed it", **kw)
+            await after.edit(reason=f"role guard: {who or '?'} changed it", **kw)
         if "position" in changed and guild.me is not None and \
                 not after.is_default() and after < guild.me.top_role:
             await after.edit(position=max(1, min(before.position,
                                                  guild.me.top_role.position - 1)),
-                             reason=f"role guard: {who} moved it")
+                             reason=f"role guard: {who or '?'} moved it")
     except Exception as e:
         result = f"ma 9dartch nrja3 role ({e})."
     if escalated:
@@ -2054,25 +2119,34 @@ async def role_update_guard(bot, before, after):
 
 
 async def guild_update_guard(bot, before, after):
-    if not _enabled(bot, after.id) or _own_recent("guild", after.id, after.id):
+    if not _enabled(bot, after.id):
         return
-    simple = ("name", "description", "verification_level",
-              "explicit_content_filter", "default_notifications",
-              "afk_timeout", "preferred_locale", "mfa_level")
+    if _own_is_own_event("guild", after.id, after.id,
+                         _guild_fingerprint(after)):
+        return                      # GOGO's own revert landing
+    simple = _GUILD_SIMPLE
     changed = [f for f in simple
                if getattr(before, f, None) != getattr(after, f, None)]
-    for f in ("afk_channel", "system_channel", "rules_channel",
-              "public_updates_channel"):
+    for f in _GUILD_CHANNELS:
         if getattr(getattr(before, f, None), "id", None) != \
                 getattr(getattr(after, f, None), "id", None):
             changed.append(f)
-    for f in ("icon", "banner", "splash", "discovery_splash"):
+    for f in _GUILD_ASSETS:
         if getattr(getattr(before, f, None), "key", None) != \
                 getattr(getattr(after, f, None), "key", None):
             changed.append(f)
     if not changed:
         return
-    who, _status = await _redteam_executor(after, "guild_update", after.id)
+    who, status = await _redteam_executor(after, "guild_update", after.id)
+    if who is None and status == "forbidden":
+        # Was: blind revert even with no View Audit Log, undoing adam's
+        # own settings changes. Leave + alert, like channel guard.
+        await _redteam_alert(
+            bot, after, None,
+            f"badal server settings ({', '.join(changed)})",
+            "khallithom kima homa: ma 3andich View Audit Log bach "
+            "na3raf chkoun. 3ti GOGO View Audit Log.")
+        return
     if who is not None and _delete_exempt(bot, after, who):
         if who.id == after.owner_id:
             # hacked guild-owner cannot be stopped by any bot; make it
@@ -2095,15 +2169,24 @@ async def guild_update_guard(bot, before, after):
                 kw[f] = await asset.read() if asset is not None else None
             except Exception:
                 pass
-    _own_mark("guild", after.id, after.id)
+    _own_mark("guild", after.id, after.id, _guild_fingerprint(before))
     result = "rja3t settings kima kano."
     _failed = []
-    for _k, _v in kw.items():
-        try:
-            await after.edit(reason=f"guild guard: {who or '?'} changed settings",
-                             **{_k: _v})
-        except Exception:
-            _failed.append(_k)
+    try:
+        # One edit = one gateway event, recognised by fingerprint.
+        # Per-field edits each fired an intermediate event that did
+        # not match the restored state.
+        if kw:
+            await after.edit(
+                reason=f"guild guard: {who or '?'} changed settings", **kw)
+    except Exception:
+        for _k, _v in kw.items():
+            try:
+                await after.edit(
+                    reason=f"guild guard: {who or '?'} changed settings",
+                    **{_k: _v})
+            except Exception:
+                _failed.append(_k)
     if _failed:
         result = f"rja3t settings, gha {', '.join(_failed)} ma trja3ch."
     if "mfa_level" in changed:
@@ -2143,14 +2226,23 @@ async def emojis_update_guard(bot, guild, before, after):
             await _redteam_alert(bot, guild, who,
                                  f"msa7 emoji **:{emoji.name}:**", result)
         elif after_map[eid].name != emoji.name and \
-                not _own_recent("emoji", guild.id, eid):
-            who, _s = await _redteam_executor(guild, "emoji_update", eid)
-            if who is None or _delete_exempt(bot, guild, who):
+                not _own_is_own_event("emoji", guild.id, eid,
+                                      after_map[eid].name):
+            who, status = await _redteam_executor(guild, "emoji_update", eid)
+            if who is not None and _delete_exempt(bot, guild, who):
                 continue
-            _own_mark("emoji", guild.id, eid)
+            if who is None and status == "forbidden":
+                await _redteam_alert(
+                    bot, guild, None,
+                    f"badal smiyat emoji **:{emoji.name}:**",
+                    "khallitha kima hiya: ma 3andich View Audit Log "
+                    "bach na3raf chkoun. 3ti GOGO View Audit Log.")
+                continue
+            _own_mark("emoji", guild.id, eid, emoji.name)
             try:
-                await after_map[eid].edit(name=emoji.name,
-                                          reason=f"emoji guard: {who} renamed it")
+                await after_map[eid].edit(
+                    name=emoji.name,
+                    reason=f"emoji guard: {who or '?'} renamed it")
                 result = "rja3t smiya."
             except Exception as e:
                 result = f"ma 9dartch nrja3 smiya ({e})."
@@ -2272,8 +2364,11 @@ async def thread_delete_guard(bot, thread):
 
 async def thread_update_guard(bot, before, after):
     guild = after.guild
-    if not _enabled(bot, guild.id) or _own_recent("thread", guild.id, after.id):
+    if not _enabled(bot, guild.id):
         return
+    if _own_is_own_event("thread", guild.id, after.id,
+                         _thread_fingerprint(after)):
+        return                      # GOGO's own revert landing
     changed = []
     if before.name != after.name:
         changed.append("name")
@@ -2283,10 +2378,17 @@ async def thread_update_guard(bot, before, after):
         changed.append("locked")
     if not changed:
         return
-    who, _s = await _redteam_executor(guild, "thread_update", after.id)
-    if who is None or _delete_exempt(bot, guild, who):
+    who, status = await _redteam_executor(guild, "thread_update", after.id)
+    if who is not None and _delete_exempt(bot, guild, who):
         return
-    _own_mark("thread", guild.id, after.id)
+    if who is None and status == "forbidden":
+        await _redteam_alert(
+            bot, guild, None,
+            f"badal thread **{before.name}** ({', '.join(changed)})",
+            "khallito kima howa: ma 3andich View Audit Log bach "
+            "na3raf chkoun. 3ti GOGO View Audit Log.")
+        return
+    _own_mark("thread", guild.id, after.id, _thread_fingerprint(before))
     kw = {}
     if "name" in changed:
         kw["name"] = before.name
@@ -2295,7 +2397,7 @@ async def thread_update_guard(bot, before, after):
     if "locked" in changed:
         kw["locked"] = False
     try:
-        await after.edit(reason=f"thread guard: {who} changed it", **kw)
+        await after.edit(reason=f"thread guard: {who or '?'} changed it", **kw)
         result = "rja3t thread kima kan."
     except Exception as e:
         result = f"ma 9dartch nrja3 thread ({e})."
