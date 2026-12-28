@@ -645,10 +645,18 @@ async def _audit_scan(guild, action, window):
     return entries, forbidden
 
 
-async def _audit_lookup(guild, action, target_id, window=900, delays=None):
+async def _audit_lookup(guild, action, target_id, window=900, delays=None,
+                        min_ts=None):
     """(user, entry_ts, status) status: found | forbidden | missing.
     Delete target ids are unique and never reused, so a wide window can
-    never blame a stale entry for a different delete."""
+    never blame a stale entry for a different delete. UPDATE targets ARE
+    reused: without min_ts, an entry from a previous edit of the same
+    channel/role (inside the window) is returned for the new edit while
+    its own entry is still landing -- adam edits, attacker edits 30s
+    later, guard reads adam's entry, calls it exempt and lets the
+    attacker's change stand (or the reverse: reverts adam, blames the
+    earlier attacker). min_ts = guard start minus a small gateway skew;
+    a stale hit keeps waiting for the fresh entry instead of returning."""
     delays = _AUDIT_DELAYS if delays is None else delays
     started = time.monotonic()
     for i, delay in enumerate(delays):
@@ -672,7 +680,7 @@ async def _audit_lookup(guild, action, target_id, window=900, delays=None):
         if forbidden:
             return None, None, "forbidden"
         hit = entries.get(target_id)
-        if hit:
+        if hit and (min_ts is None or hit[1] >= min_ts):
             return hit[0], hit[1], "found"
     return None, None, "missing"
 
@@ -1730,13 +1738,14 @@ async def channel_update_guard(bot, before, after):
             for f in _CHANNEL_FIELDS):
         return
     who, status = None, "missing"
+    _event_ts = time.time()
     for _act_name in ("channel_update", "overwrite_create",
                       "overwrite_update", "overwrite_delete"):
         _act = getattr(discord.AuditLogAction, _act_name, None)
         if _act is None:
             continue
-        who, _ts, status = await _audit_lookup(guild, _act, after.id,
-                                               window=60)
+        who, _ts, status = await _audit_lookup(
+            guild, _act, after.id, window=60, min_ts=_event_ts - 5)
         if who is not None or status == "forbidden":
             break
     if who is not None and _delete_exempt(bot, guild, who):
@@ -2025,8 +2034,9 @@ async def _redteam_executor(guild, action_name, target_id, window=120):
     action = getattr(discord.AuditLogAction, action_name, None)
     if action is None:
         return None, "missing"
+    min_ts = time.time() - 5 if action_name.endswith("_update") else None
     user, _ts, status = await _audit_lookup(guild, action, target_id,
-                                            window=window)
+                                            window=window, min_ts=min_ts)
     return user, status
 
 
