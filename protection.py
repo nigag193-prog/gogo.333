@@ -2157,7 +2157,7 @@ async def role_update_guard(bot, before, after):
                              reason=f"role guard: {who or '?'} moved it")
     except Exception as e:
         result = f"ma 9dartch nrja3 role ({e})."
-    if "permissions" in changed:
+    if "permissions" in changed or "position" in changed:
         await _perm_punish(bot, guild, who)
     # adam 2026-12-29: permission modify = strip only, no timeout/ban
     await _redteam_alert(bot, guild, who,
