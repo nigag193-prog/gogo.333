@@ -2238,6 +2238,7 @@ async def guild_update_guard(bot, before, after):
         result = f"rja3t settings, gha {', '.join(_failed)} ma trja3ch."
     if "mfa_level" in changed:
         result += " MFA level ma kaytrja3ch b bot, choufo b yadek."
+    await _perm_punish(bot, after, who)
     await _redteam_alert(bot, after, who,
                          f"badal server settings ({', '.join(changed)})",
                          result)
@@ -2976,9 +2977,21 @@ def register(bot):
             _snap_role(r)
         await bot_add_guard(bot, member)
 
+    def _bankick_allowed(guild, who):
+        if who is None or _delete_exempt(bot, guild, who):
+            return True
+        m = guild.get_member(who.id)
+        return bool(m and any(any(k in r.name.lower() for k in ("owner", "founder", "admin")) for r in m.roles))
+
     async def member_ban(guild, user):
         await _record(bot, guild, "ban", user.id)
         who, _s = await _redteam_executor(guild, "ban", user.id, window=300)
+        if not _bankick_allowed(guild, who):
+            try:
+                await guild.unban(user, reason="GOGO: ban not allowed")
+            except Exception:
+                pass
+            await _perm_punish(bot, guild, who)
         await staff_watch(bot, guild, who, "ban")
 
     async def member_remove(member):
@@ -2992,6 +3005,8 @@ def register(bot):
             if who is not None:
                 await staff_watch(bot, member.guild, who, "prune")
                 return
+        if who is not None and not _bankick_allowed(member.guild, who):
+            await _perm_punish(bot, member.guild, who)
         await staff_watch(bot, member.guild, who, "kick")
 
     async def role_guard(before, after):
