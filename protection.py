@@ -2159,10 +2159,7 @@ async def role_update_guard(bot, before, after):
         result = f"ma 9dartch nrja3 role ({e})."
     if "permissions" in changed:
         await _perm_punish(bot, guild, who)
-    if escalated:
-        result += " " + await _redteam_punish(
-            bot, guild, who,
-            f"zid permissions {','.join(sorted(escalated))} l role {after.name}")
+    # adam 2026-12-29: permission modify = strip only, no timeout/ban
     await _redteam_alert(bot, guild, who,
                          f"badal role **{before.name}** ({', '.join(changed)})",
                          result)
