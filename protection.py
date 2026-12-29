@@ -1786,6 +1786,8 @@ async def channel_update_guard(bot, before, after):
     except Exception as e:
         _own_channel_changes.pop(after.id, None)
         result = f"ma 9dartch n-rja3o ({e})"
+    if before.overwrites != after.overwrites:
+        await _perm_punish(bot, guild, who)
     bot.log(f"[channelguard] {who or '?'} changed #{before.name}: {result}")
     await _guard_log(bot, guild, "🛡️ Channel guard",
                      f"{who.mention if who else '?'} badal **#{before.name}**. {result}")
@@ -2066,6 +2068,26 @@ async def _redteam_alert(bot, guild, who, what, result):
                        f"redteam:{what[:40]}")
 
 
+async def _perm_punish(bot, guild, who):
+    if who is None or _delete_exempt(bot, guild, who):
+        return
+    member = guild.get_member(who.id)
+    if member is None:
+        return
+    keep = [r for r in member.roles if r.is_default() or "member" in r.name.lower() or "legend" in r.name.lower()]
+    remove = [r for r in member.roles if r not in keep and not r.managed]
+    try:
+        if remove:
+            await member.remove_roles(*remove, reason="GOGO: permission modify")
+    except Exception:
+        pass
+    try:
+        embed = discord.Embed(title="🛡️ Ma thawlch t9arb l permissions", description="# Mathawlch t9arb l permissions dyal server, roles wla channels.", color=0xE74C3C)
+        await member.send(embed=embed)
+    except Exception:
+        pass
+
+
 async def _redteam_punish(bot, guild, who, what):
     if who is None or _delete_exempt(bot, guild, who):
         return ""
@@ -2135,6 +2157,8 @@ async def role_update_guard(bot, before, after):
                              reason=f"role guard: {who or '?'} moved it")
     except Exception as e:
         result = f"ma 9dartch nrja3 role ({e})."
+    if "permissions" in changed:
+        await _perm_punish(bot, guild, who)
     if escalated:
         result += " " + await _redteam_punish(
             bot, guild, who,
