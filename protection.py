@@ -2068,9 +2068,18 @@ async def _redteam_alert(bot, guild, who, what, result):
                        f"redteam:{what[:40]}")
 
 
-async def _perm_punish(bot, guild, who):
+_perm_punish_last = {}
+
+async def _perm_punish(bot, guild, who, what="permissions"):
     if who is None or _delete_exempt(bot, guild, who):
         return
+    # Moving one role shifts the position of every role between, and
+    # Discord fires an update for each: without this, one move = strip
+    # + big DM repeated for every shifted role.
+    key = (guild.id, who.id)
+    if time.monotonic() - _perm_punish_last.get(key, -9999) < 120:
+        return
+    _perm_punish_last[key] = time.monotonic()
     member = guild.get_member(who.id)
     if member is None:
         return
@@ -2082,7 +2091,7 @@ async def _perm_punish(bot, guild, who):
     except Exception:
         pass
     try:
-        embed = discord.Embed(title="🛡️ Ma thawlch t9arb l permissions", description="# Mathawlch t9arb l permissions dyal server, roles wla channels.", color=0xE74C3C)
+        embed = discord.Embed(title=f"🛡️ Ma thawlch t9arb l {what}", description=f"# Mathawlch t9arb l {what} dyal server.", color=0xE74C3C)
         await member.send(embed=embed)
     except Exception:
         pass
@@ -2151,14 +2160,23 @@ async def role_update_guard(bot, before, after):
         if kw:
             await after.edit(reason=f"role guard: {who or '?'} changed it", **kw)
         if "position" in changed and guild.me is not None and \
-                not after.is_default() and after < guild.me.top_role:
-            await after.edit(position=max(1, min(before.position,
-                                                 guild.me.top_role.position - 1)),
-                             reason=f"role guard: {who or '?'} moved it")
+                not after.is_default():
+            if after < guild.me.top_role:
+                await after.edit(position=max(1, min(before.position,
+                                                     guild.me.top_role.position - 1)),
+                                 reason=f"role guard: {who or '?'} moved it")
+            else:
+                # Discord forbids editing a role at/above GOGO's top
+                # role: say so instead of claiming it was put back.
+                result = (f"role **{after.name}** wlla fou9 GOGO, "
+                          "ma 9dartch nrj3o. Harak role dyal GOGO l fou9 "
+                          "w rja3 role b yadek.")
     except Exception as e:
         result = f"ma 9dartch nrja3 role ({e})."
     if "permissions" in changed or "position" in changed:
-        await _perm_punish(bot, guild, who)
+        await _perm_punish(bot, guild, who,
+                           "permissions" if "permissions" in changed
+                           else "position dyal roles")
     # adam 2026-12-29: permission modify = strip only, no timeout/ban
     await _redteam_alert(bot, guild, who,
                          f"badal role **{before.name}** ({', '.join(changed)})",
@@ -2238,7 +2256,7 @@ async def guild_update_guard(bot, before, after):
         result = f"rja3t settings, gha {', '.join(_failed)} ma trja3ch."
     if "mfa_level" in changed:
         result += " MFA level ma kaytrja3ch b bot, choufo b yadek."
-    await _perm_punish(bot, after, who)
+    await _perm_punish(bot, after, who, "server settings")
     await _redteam_alert(bot, after, who,
                          f"badal server settings ({', '.join(changed)})",
                          result)
@@ -2978,20 +2996,55 @@ def register(bot):
         await bot_add_guard(bot, member)
 
     def _bankick_allowed(guild, who):
-        if who is None or _delete_exempt(bot, guild, who):
+        if who is None:
+            return None            # unknown executor: caller decides
+        if _delete_exempt(bot, guild, who):
             return True
         m = guild.get_member(who.id)
-        return bool(m and any(any(k in r.name.lower() for k in ("owner", "founder", "admin")) for r in m.roles))
+        if m is None:
+            return False
+        # Exact name only, decorations stripped: "Founder Fan" or
+        # "Admin Helper" containing the word must NOT be allowed.
+        for r in m.roles:
+            plain = re.sub(r"[^\w ]", "", re.sub(r"\[.*?\]", "", r.name))
+            if plain.strip().lower() in ("owner", "founder", "admin"):
+                return True
+        return False
 
     async def member_ban(guild, user):
         await _record(bot, guild, "ban", user.id)
-        who, _s = await _redteam_executor(guild, "ban", user.id, window=300)
-        if not _bankick_allowed(guild, who):
+        who, status = await _redteam_executor(guild, "ban", user.id, window=300)
+        allowed = _bankick_allowed(guild, who)
+        if allowed is False:
             try:
                 await guild.unban(user, reason="GOGO: ban not allowed")
             except Exception:
                 pass
-            await _perm_punish(bot, guild, who)
+            await _perm_punish(bot, guild, who, "ban w kick")
+            await _redteam_alert(bot, guild, who,
+                                 f"bana **{user}** bla idn",
+                                 "hayadt lban, w strip l li banah.")
+        elif allowed is None and status == "missing":
+            # Audit readable, entry never landed after both lookups:
+            # adam's rule is a ban passes this security first, so an
+            # unverifiable ban does not stand. (forbidden = no View
+            # Audit Log: cannot tell adam/GOGO from an attacker, so
+            # leave it and alert instead of undoing adam's own ban.)
+            try:
+                await guild.unban(user, reason="GOGO: ban unverified")
+            except Exception:
+                pass
+            await _alert_owner(bot, guild,
+                               f"🛡️ Ban dyal **{user}** ma t2akadtch chkoun "
+                               "darah (audit log ma gal walou), hayadt "
+                               "lban. Ila knti nta, 3awd banih.",
+                               "bankick-unknown")
+        elif allowed is None:
+            await _alert_owner(bot, guild,
+                               f"🛡️ Ban dyal **{user}** ma 3raftch chkoun "
+                               "darah: ma 3andich View Audit Log. "
+                               "Khallito kima howa.",
+                               "bankick-unknown")
         await staff_watch(bot, guild, who, "ban")
 
     async def member_remove(member):
@@ -3005,8 +3058,14 @@ def register(bot):
             if who is not None:
                 await staff_watch(bot, member.guild, who, "prune")
                 return
-        if who is not None and not _bankick_allowed(member.guild, who):
-            await _perm_punish(bot, member.guild, who)
+        if who is not None and _bankick_allowed(member.guild, who) is False:
+            # A kick cannot be undone by a bot: strip + alert only,
+            # the member has to rejoin with an invite.
+            await _perm_punish(bot, member.guild, who, "ban w kick")
+            await _redteam_alert(bot, member.guild, who,
+                                 f"kicka **{member}** bla idn",
+                                 "kick ma kaytrja3ch b bot, strip l li "
+                                 "kickah; member khaso invite bach yrja3.")
         await staff_watch(bot, member.guild, who, "kick")
 
     async def role_guard(before, after):
