@@ -725,7 +725,43 @@ async def _alert_owner(bot, guild, text, key):
         bot.log(f"[guard] owner DM failed: {e}")
 
 
+def _incident_file(gid):
+    return os.path.join(_data_dir(), f"incidents_{gid}.jsonl")
+
+
+def record_incident(guild, title, desc):
+    """Sando9 l-Adilla: one dossier line per guard incident, kept on
+    disk (DATA_DIR) so adam can read who/what/result in one place
+    instead of hunting logs. Capped, never raises into a guard."""
+    try:
+        path = _incident_file(guild.id)
+        entry = {"ts": time.time(), "title": str(title)[:120],
+                 "desc": str(desc)[:1000]}
+        lines = []
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as f:
+                lines = f.readlines()[-499:]
+        lines.append(json.dumps(entry, ensure_ascii=False) + "\n")
+        tmp = f"{path}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.writelines(lines)
+        os.replace(tmp, path)
+        return entry
+    except Exception:
+        return None
+
+
+def list_incidents(gid, limit=10):
+    try:
+        with open(_incident_file(gid), encoding="utf-8") as f:
+            rows = [json.loads(x) for x in f if x.strip()]
+        return rows[-limit:]
+    except Exception:
+        return []
+
+
 async def _guard_log(bot, guild, title, desc):
+    record_incident(guild, title, desc)
     now = time.monotonic()
     hits = [h for h in _log_burst.get(guild.id, []) if now - h < 60]
     hits.append(now)
@@ -2841,6 +2877,142 @@ async def member_unban_guard(bot, guild, user):
     await staff_watch(bot, guild, who, "unban")
 
 
+# --- Tajribat l-Hakika / Bouton r-Rjou3 (adam 2026-12-30) -------------------
+async def guard_selftest(bot, guild):
+    """Replay-style check WITHOUT touching the server: would the guards
+    actually be able to act right now? Returns Darija lines."""
+    lines = []
+    lines.append(("✅" if _enabled(bot, guild.id) else "❌") +
+                 " Anti-nuke " + ("khdam" if _enabled(bot, guild.id) else "tfi, guards ma ghadi ykhdmoch"))
+    missing = _missing_perms(guild)
+    lines.append(("✅ Permissions kamlin" if not missing else
+                  "❌ Permissions na9sin: " + ", ".join(missing)))
+    me = guild.me
+    above = []
+    if me is not None:
+        above = [r.name for r in guild.roles if not r.is_default()
+                 and r > me.top_role and r not in me.roles
+                 and _perm_names(r.permissions)]
+    lines.append(("✅ Role dyal GOGO fou9 roles lkhatira" if not above else
+                  "❌ Roles khatira fou9 GOGO: " + ", ".join(above[:8])))
+    try:
+        async for _e in guild.audit_logs(limit=1):
+            break
+        lines.append("✅ View Audit Log khdam, GOGO y9dar ya3raf chkoun dar l action")
+    except discord.Forbidden:
+        lines.append("❌ Ma kaynch View Audit Log, guards ma ghadi ya3rfo chkoun")
+    except Exception as e:
+        lines.append(f"⚠️ Audit log ma t2akadtch mno: {e}")
+    lines.append(("✅ Snapshot channels/roles wajad" if _chan_snap.get(guild.id) or _role_snap.get(guild.id)
+                  else "⚠️ Snapshot ba9i khawi, delete guard y9dar ma yrja3ch kolchi"))
+    backups = list_backups(guild.id)
+    lines.append(("✅ Backup kayn: " + backups[0] if backups
+                  else "⚠️ Ma kayn ta backup, dir /backup"))
+    lines.append(f"📦 Dossiers incidents: {len(list_incidents(guild.id, 500))}")
+    return lines
+
+
+def _plan_snap_dir():
+    d = os.path.join(_data_dir(), "plan_snapshots")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def save_plan_snapshot(guild, label=""):
+    """Bouton r-Rjou3: snapshot channels/roles/members BEFORE an owner
+    plan runs, kept 24h. Returns (path, data)."""
+    data = snapshot(guild)
+    data["plan_label"] = str(label)[:300]
+    data["plan_ts"] = time.time()
+    path = os.path.join(_plan_snap_dir(),
+                        f"{guild.id}-{int(data['plan_ts'])}.json")
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f)
+    for name in os.listdir(_plan_snap_dir()):
+        p = os.path.join(_plan_snap_dir(), name)
+        try:
+            if time.time() - os.path.getmtime(p) > 86400:
+                os.remove(p)
+        except OSError:
+            pass
+    return path, data
+
+
+def latest_plan_snapshot(gid):
+    try:
+        files = sorted((f for f in os.listdir(_plan_snap_dir())
+                        if f.startswith(f"{gid}-")), reverse=True)
+        for name in files:
+            path = os.path.join(_plan_snap_dir(), name)
+            if time.time() - os.path.getmtime(path) > 86400:
+                continue
+            with open(path, encoding="utf-8") as f:
+                return path, json.load(f)
+    except Exception:
+        pass
+    return None, None
+
+
+async def restore_plan_snapshot(guild, data):
+    """Put existing roles/channels/member-roles back as in the snapshot
+    and recreate deleted ones (restore()). Best effort, errors listed.
+    Messages, bans/kicks and DMs from the plan cannot come back."""
+    stats = await restore(guild, data)
+    errors = list(stats.get("errors") or [])
+    top = guild.me.top_role.position - 1 if guild.me else 0
+    by_name = {r.name: r for r in guild.roles}
+    role_map = {guild.id: guild.default_role}
+    for rd in data.get("roles", []):
+        r = guild.get_role(rd["id"]) or by_name.get(rd["name"])
+        if r is None:
+            continue
+        role_map[rd["id"]] = r
+        if r.managed or r.position > top:
+            continue
+        try:
+            await r.edit(name=rd["name"], colour=discord.Colour(rd["color"]),
+                         hoist=rd["hoist"], mentionable=rd["mentionable"],
+                         permissions=discord.Permissions(rd["permissions"]),
+                         reason="GOGO: raj3 plan")
+        except Exception as e:
+            errors.append(f"role {rd['name']}: {e}")
+    for cd in data.get("channels", []):
+        ch = guild.get_channel(cd["id"])
+        if ch is None:
+            continue
+        try:
+            kw = {"name": cd["name"],
+                  "overwrites": _overwrites(guild, cd.get("overwrites", []),
+                                            role_map, by_name)}
+            if hasattr(ch, "topic"):
+                kw["topic"] = cd.get("topic")
+            if hasattr(ch, "slowmode_delay"):
+                kw["slowmode_delay"] = cd.get("slowmode", 0)
+            parent = guild.get_channel(cd["category"]) if cd.get("category") else None
+            if cd["type"] != "category":
+                kw["category"] = parent
+            await ch.edit(reason="GOGO: raj3 plan", **kw)
+        except Exception as e:
+            errors.append(f"channel {cd['name']}: {e}")
+    for uid, ids in (data.get("members") or {}).items():
+        m = guild.get_member(int(uid))
+        if m is None:
+            continue
+        want = {role_map[i] for i in ids if i in role_map
+                and not role_map[i].managed and role_map[i].position <= top}
+        have = {r for r in m.roles if not r.is_default() and not r.managed
+                and r.position <= top}
+        try:
+            if want - have:
+                await m.add_roles(*(want - have), reason="GOGO: raj3 plan")
+            if have - want:
+                await m.remove_roles(*(have - want), reason="GOGO: raj3 plan")
+        except Exception as e:
+            errors.append(f"member {uid}: {e}")
+    return {"roles": stats.get("roles", 0), "channels": stats.get("channels", 0),
+            "errors": errors[:8]}
+
+
 def register(bot):
     """Adds the commands, the anti-nuke listeners and the daily backup (call once, before bot.run)."""
 
@@ -2918,6 +3090,33 @@ def register(bot):
             f"Anti-nuke is **{state}**. Limit: {_int('ANTINUKE_LIMIT', 3)} actions in "
             f"{_int('ANTINUKE_SECONDS', 15)} s, punishment: {_env('ANTINUKE_PUNISH', 'strip')}. "
             "The owner is never punished.", ephemeral=True)
+
+    @_cmd("guardtest", description="Owner only: Tajribat l-Hakika, test guards bla ma n9iso server")
+    @app_commands.guild_only()
+    async def guardtest_cmd(inter: discord.Interaction):
+        if not await _owner_only(inter):
+            return
+        await inter.response.defer(ephemeral=True)
+        lines = await guard_selftest(bot, inter.guild)
+        await inter.followup.send("🛡️ **Tajribat l-Hakika**\n" + "\n".join(lines),
+                                  ephemeral=True)
+
+    @_cmd("incidents", description="Owner only: Sando9 l-Adilla, akher incidents")
+    @app_commands.guild_only()
+    async def incidents_cmd(inter: discord.Interaction):
+        if not await _owner_only(inter):
+            return
+        rows = list_incidents(inter.guild_id, 10)
+        if not rows:
+            await inter.response.send_message("📦 Ma kayn ta incident daba.",
+                                              ephemeral=True)
+            return
+        out = []
+        for r in rows:
+            when = datetime.fromtimestamp(r.get("ts", 0)).strftime("%d/%m %H:%M")
+            out.append(f"• {when} **{r.get('title', '')}** {r.get('desc', '')}")
+        await inter.response.send_message(
+            ("📦 **Sando9 l-Adilla**\n" + "\n".join(out))[:1900], ephemeral=True)
 
     @_cmd("serverlock", description="Owner only: nobody can write in the text channels")
     @app_commands.describe(reason="Why (optional)")

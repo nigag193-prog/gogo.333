@@ -2002,6 +2002,22 @@ async def owner_command(bot, message, text, in_gogo):
     # two members in two quick messages lost the second order silently.
     if await _direct_warn(bot, message, text):
         return True
+    if re.search(r"\b(raj3|rj3|rajja3)\s+(l\s*)?plan\b", text or "", re.I):
+        # Bouton r-Rjou3 (adam 2026-12-30): restore the snapshot taken
+        # before the last owner plan, valid 24h.
+        import protection
+        _path, data = protection.latest_plan_snapshot(g.id)
+        if data is None:
+            await message.reply("↩️ Ma kayn ta snapshot dyal plan f akher 24h.",
+                                allowed_mentions=NO_PINGS)
+            return True
+        st = await protection.restore_plan_snapshot(g, data)
+        out = (f"↩️ Rja3t plan: {st['roles']} role w {st['channels']} "
+               "channel trj3o, w roles/channels/permissions rj3o kima kano.")
+        if st["errors"]:
+            out += "\n⚠️ " + "\n".join(st["errors"])
+        await message.reply(out[:1900], allowed_mentions=NO_PINGS)
+        return True
     if time.time() - _last_cmd.get(g.id, 0) < 1:
         return False
     _last_cmd[g.id] = time.time()
@@ -2083,7 +2099,17 @@ async def owner_command(bot, message, text, in_gogo):
         if not cur or cur[2] is not token:
             return "Sf deja t-dar wla t-lagha, ma ghadi n3awdouch."
         _PENDING.pop(pend_key, None)
-        return "Sf, dart dakchi li galti liya ✅\n" + await run_steps(steps, None, g.id)
+        snap_note = ""
+        try:
+            import protection
+            await asyncio.to_thread(protection.save_plan_snapshot, g,
+                                    "; ".join(s["desc"] for s in steps))
+            snap_note = ("\n↩️ Snapshot tkhda 9bal plan, kayab9a 24h. "
+                         "Ila ma 3ajbekch, goul **raj3 plan**.")
+        except Exception as e:
+            bot.log(f"[owner] plan snapshot failed: {e}")
+        return ("Sf, dart dakchi li galti liya ✅\n"
+                + await run_steps(steps, None, g.id) + snap_note)
     def _cancel():
         cur = _PENDING.get(pend_key)
         if cur and cur[2] is token:
