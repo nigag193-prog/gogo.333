@@ -105,39 +105,15 @@ async def _play(bot, channel, name):
 
 
 async def _mute_prank(bot, guild, member, origin):
-    others = [c for c in guild.voice_channels
-              if c.id != origin.id and _ok_channel(guild, c)]
-    if not others:
+    # adam 2026-12-30: muted long -> move to AFK only, nothing else
+    afk = guild.afk_channel
+    if afk is None or member.voice is None or member.voice.channel.id == afk.id:
         return
     _prank_cooldown[(guild.id, member.id)] = time.time()
-    bot.log(f"[voiceprank] mute prank on {member} in {guild.name}")
-    for i in range(5):
-        if member.voice is None or member.voice.channel is None:
-            return
-        if not member.voice.self_mute:
-            break
-        target = others[i % len(others)]
-        try:
-            await member.move_to(target, reason="GOGO: fi9 m3ana, hal mic")
-        except discord.HTTPException:
-            return
-        await asyncio.sleep(3)
-    if member.voice is None or member.voice.channel is None:
-        return
-    if not member.voice.self_mute:
-        await _play(bot, member.voice.channel, "fi9")
-        # prank done: put him back with his friends, not in a random channel
-        if (member.voice is not None and member.voice.channel is not None
-                and member.voice.channel.id != origin.id):
-            try:
-                await member.move_to(origin, reason="GOGO mute prank: put back")
-            except discord.HTTPException:
-                pass
-    else:
-        try:
-            await member.move_to(origin, reason="GOGO mute prank: put back")
-        except discord.HTTPException:
-            pass
+    try:
+        await member.move_to(afk, reason="GOGO: muted long, AFK")
+    except discord.HTTPException:
+        pass
 
 
 async def prank_now(bot, guild, member, times=5, sounds=2):
