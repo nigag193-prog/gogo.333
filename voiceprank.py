@@ -6,9 +6,8 @@ Adam records three short audios himself and drops them in sounds/:
   majmo3in.*  "hay hay 3la wlad l9 majmo3in", for a gathered group
 
 1. First voice join ever: GOGO joins and plays the welcome audio.
-2. Mute prank: a member muted in voice for 15 minutes gets moved between
-   voice channels 5 times to make him unmute. If he unmutes, GOGO plays
-   fi9 in his channel. If not, he is put back and GOGO leaves.
+2. Muted long (adam 2026-12-30): a member muted in voice for 15 minutes
+   is moved to AFK only. No repeated moves, no sound, nothing else.
 3. Group: now and then, when 4+ members are gathered in one voice
    channel, GOGO drops in and plays majmo3in.
 
@@ -44,8 +43,13 @@ def _sound(name):
 def _exempt(guild, member):
     if member is None or member.bot or member.id == guild.owner_id:
         return True
-    return any("owner" in r.name.casefold() or "founder" in r.name.casefold()
-               for r in getattr(member, "roles", []))
+    # Exact role names only: "Founder Fan" is not Founder (same bug class
+    # adam had fixed in the ban guard on 2026-12-30).
+    for r in getattr(member, "roles", []):
+        name = "".join(c for c in r.name.casefold() if c.isalnum())
+        if name in ("owner", "founder"):
+            return True
+    return False
 
 
 def _ok_channel(guild, channel):
@@ -104,16 +108,55 @@ async def _play(bot, channel, name):
                 pass
 
 
+_afk_fail_last = {}           # guild -> ts, throttle failure log
+
+
+def _afk_channel(guild):
+    afk = getattr(guild, "afk_channel", None)
+    if afk is not None:
+        return afk
+    # AFK channel exists by name but was never set in Server Settings:
+    # guild.afk_channel is None then, and the move silently never happens.
+    for c in guild.voice_channels:
+        if "afk" in c.name.casefold():
+            return c
+    return None
+
+
 async def _mute_prank(bot, guild, member, origin):
     # adam 2026-12-30: muted long -> move to AFK only, nothing else
-    afk = guild.afk_channel
-    if afk is None or member.voice is None or member.voice.channel.id == afk.id:
+    key = (guild.id, member.id)
+    afk = _afk_channel(guild)
+    # Recheck at move time: he may have unmuted / left / moved already.
+    if (member.voice is None or member.voice.channel is None
+            or not member.voice.self_mute
+            or member.voice.channel.id != origin.id):
+        _muted_since.pop(key, None)
         return
-    _prank_cooldown[(guild.id, member.id)] = time.time()
+    if afk is None:
+        # No AFK anywhere: keep the timer so it retries, log once an hour
+        # instead of failing silently forever.
+        _muted_since[key] = time.time() - MUTE_AFTER
+        if time.time() - _afk_fail_last.get(guild.id, 0) > 3600:
+            _afk_fail_last[guild.id] = time.time()
+            bot.log(f"[voiceprank] no AFK channel in {guild.name}, "
+                    f"cannot move muted {member}")
+        return
+    if member.voice.channel.id == afk.id:
+        _muted_since.pop(key, None)
+        return
     try:
         await member.move_to(afk, reason="GOGO: muted long, AFK")
-    except discord.HTTPException:
-        pass
+        _muted_since.pop(key, None)
+        bot.log(f"[voiceprank] muted 15min: {member} -> AFK ({afk.name})")
+    except discord.HTTPException as e:
+        # e.g. AFK full or Move Members missing: retry next minute,
+        # log throttled, never silent. No 6h cooldown: if he comes back
+        # and mutes another full 15 minutes, he goes to AFK again.
+        _muted_since[key] = time.time() - MUTE_AFTER
+        if time.time() - _afk_fail_last.get(guild.id, 0) > 3600:
+            _afk_fail_last[guild.id] = time.time()
+            bot.log(f"[voiceprank] AFK move failed for {member}: {e}")
 
 
 async def prank_now(bot, guild, member, times=5, sounds=2):
@@ -248,10 +291,10 @@ async def _watch_loop(bot):
                             continue
                         if member.voice and member.voice.self_mute:
                             since = _muted_since.setdefault(key, now)
-                            if (now - since >= MUTE_AFTER
-                                    and now - _prank_cooldown.get(key, 0) > 6 * 3600
-                                    and guild.id not in _busy):
-                                _muted_since.pop(key, None)
+                            if now - since >= MUTE_AFTER:
+                                # _mute_prank owns the timer now: it
+                                # clears on success/unmute, keeps it on
+                                # failure so the move retries.
                                 asyncio.create_task(
                                     _mute_prank(bot, guild, member, channel))
                         else:

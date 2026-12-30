@@ -218,7 +218,11 @@ async def on_voice(bot, member, before, after):
         if member.bot:
             return
         key = (member.guild.id, member.id)
-        in_voice = after.channel is not None
+        afk = getattr(member.guild, "afk_channel", None)
+        in_afk = after.channel is not None and (
+            (afk is not None and after.channel.id == afk.id)
+            or "afk" in after.channel.name.casefold())
+        in_voice = after.channel is not None and not in_afk
         muted = bool(after.self_mute or after.self_deaf)
         if in_voice and muted:
             _ghost_since.setdefault(key, time.time())
@@ -261,6 +265,9 @@ async def _ghost_loop(bot):
             # 90 minutes would never start counting.
             for guild in bot.guilds:
                 for vc in guild.voice_channels:
+                    if "afk" in vc.name.casefold() or (
+                            guild.afk_channel and vc.id == guild.afk_channel.id):
+                        continue          # AFK w sf: no ghost from AFK
                     for m in vc.members:
                         if not m.bot and m.voice and (m.voice.self_mute or m.voice.self_deaf):
                             _ghost_since.setdefault((guild.id, m.id), now)
@@ -270,6 +277,11 @@ async def _ghost_loop(bot):
                 guild = bot.get_guild(guild_id)
                 member = guild.get_member(user_id) if guild else None
                 if member is None or not member.voice or not member.voice.channel:
+                    _ghost_since.pop((guild_id, user_id), None)
+                    continue
+                if "afk" in member.voice.channel.name.casefold() or (
+                        guild.afk_channel
+                        and member.voice.channel.id == guild.afk_channel.id):
                     _ghost_since.pop((guild_id, user_id), None)
                     continue
                 _ghosts.add((guild_id, user_id))
