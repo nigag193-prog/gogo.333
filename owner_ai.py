@@ -1993,6 +1993,28 @@ async def _reply_warn(message, lines):
         except Exception:
             pass
 
+_RAJ3_LOCK = set()      # guild ids restoring right now
+
+
+async def _snapshot_before_plan(bot, g, steps):
+    """Bouton r-Rjou3: snapshot BEFORE a confirmed plan runs, on BOTH
+    confirm paths (button and text 'ah'). Returns the note for adam -
+    including when the snapshot FAILED, so he never believes raj3 plan
+    covers a plan it does not."""
+    try:
+        import protection
+        await protection._chunk(g)   # members cache must be complete
+        await asyncio.to_thread(protection.save_plan_snapshot, g,
+                                "; ".join(s["desc"] for s in steps))
+        return ("\n↩️ Snapshot tkhda 9bal plan, kayab9a 24h. Ila ma 3ajbekch, "
+                "goul **raj3 plan** (kayrja3 gha roles/channels/permissions; "
+                "messages, DM, ban/kick w purge ma kaytrj3ouch).")
+    except Exception as e:
+        bot.log(f"[owner] plan snapshot failed: {e}")
+        return ("\n⚠️ Snapshot ma tkhdaCh 9bal had plan (chof Console), "
+                "**raj3 plan ma ghadi ykhdmch** 3la had plan.")
+
+
 # ---------------------------------------------------------------- the owner's message
 async def owner_command(bot, message, text, in_gogo):
     global _BOT
@@ -2002,21 +2024,61 @@ async def owner_command(bot, message, text, in_gogo):
     # two members in two quick messages lost the second order silently.
     if await _direct_warn(bot, message, text):
         return True
-    if re.search(r"\b(raj3|rj3|rajja3)\s+(l\s*)?plan\b", text or "", re.I):
+    if re.search(r"\b(raj3|rj3|rajja3|rja3)\s+(l\s*)?plan\b", text or "", re.I):
         # Bouton r-Rjou3 (adam 2026-12-30): restore the snapshot taken
-        # before the last owner plan, valid 24h.
+        # before the last owner plan, valid 24h. Negation / question /
+        # reporting / conditional is NOT an order (same rule as warn).
+        low = (text or "").casefold()
+        if ("?" in low or "؟" in low or re.search(
+                r"\b(ma|bla|wach|ila|illa|gal|galt|galo|houwa|hiya|"
+                r"kifach|3lach|imta|chhal)\b[^\n]*\b(raj3|rj3|rajja3|rja3)\b"
+                r"|\b(raj3|rj3|rajja3|rja3)\s+(l\s*)?plan\s+wla\s+la\b", low)):
+            return False        # chat about raj3, not an order: AI answers
         import protection
         _path, data = protection.latest_plan_snapshot(g.id)
         if data is None:
             await message.reply("↩️ Ma kayn ta snapshot dyal plan f akher 24h.",
                                 allowed_mentions=NO_PINGS)
             return True
-        st = await protection.restore_plan_snapshot(g, data)
-        out = (f"↩️ Rja3t plan: {st['roles']} role w {st['channels']} "
-               "channel trj3o, w roles/channels/permissions rj3o kima kano.")
-        if st["errors"]:
-            out += "\n⚠️ " + "\n".join(st["errors"])
-        await message.reply(out[:1900], allowed_mentions=NO_PINGS)
+        if g.id in _RAJ3_LOCK:
+            await message.reply("↩️ Raj3 plan deja khdam, tsanna ysali.",
+                                allowed_mentions=NO_PINGS)
+            return True
+        when = time.strftime("%d/%m %H:%M", time.localtime(data.get("plan_ts", 0)))
+        label = (data.get("plan_label") or "")[:200]
+
+        async def _restore():
+            if g.id in _RAJ3_LOCK:
+                return "↩️ Raj3 plan deja khdam, tsanna ysali."
+            _RAJ3_LOCK.add(g.id)
+            try:
+                st = await protection.restore_plan_snapshot(g, data)
+            finally:
+                _RAJ3_LOCK.discard(g.id)
+            out = (f"↩️ Rja3t plan dyal {when}: {st['roles']} role w "
+                   f"{st['channels']} channel trj3o, w roles/channels/"
+                   "permissions rj3o kima kano 9bal plan. Messages, DM, "
+                   "ban/kick w purge ma kaytrj3ouch.")
+            if st["errors"]:
+                out += "\n⚠️ " + "\n".join(st["errors"])
+                out += ("\nSnapshot ba9i kayn, t9dar t3awd **raj3 plan** "
+                        "ba3d ma tsalla7 lmochkil.")
+            else:
+                try:
+                    os.remove(_path)   # consumed: a 2nd raj3 must not
+                except OSError:        # silently re-restore the same state
+                    pass
+            return out
+        view = confirm_view(
+            g, _restore, timeout=300, yes_label="✅ Ah, raj3 plan",
+            no_label="❌ La")
+        view.message = await message.reply(
+            f"↩️ Ghadi nrja3 server kima kan 9bal plan dyal {when}"
+            + (f" ({label})" if label else "")
+            + ".\nRoles/channels/permissions ghadi yrj3o; channels/roles "
+              "li tsawbo ba3d snapshot ma ghadi ytmsa7ouch, w messages/DM/"
+              "ban/kick/purge ma kaytrj3ouch.\nWach hadchi li bghiti?",
+            view=view, allowed_mentions=NO_PINGS)
         return True
     if time.time() - _last_cmd.get(g.id, 0) < 1:
         return False
@@ -2099,15 +2161,7 @@ async def owner_command(bot, message, text, in_gogo):
         if not cur or cur[2] is not token:
             return "Sf deja t-dar wla t-lagha, ma ghadi n3awdouch."
         _PENDING.pop(pend_key, None)
-        snap_note = ""
-        try:
-            import protection
-            await asyncio.to_thread(protection.save_plan_snapshot, g,
-                                    "; ".join(s["desc"] for s in steps))
-            snap_note = ("\n↩️ Snapshot tkhda 9bal plan, kayab9a 24h. "
-                         "Ila ma 3ajbekch, goul **raj3 plan**.")
-        except Exception as e:
-            bot.log(f"[owner] plan snapshot failed: {e}")
+        snap_note = await _snapshot_before_plan(bot, g, steps)
         return ("Sf, dart dakchi li galti liya ✅\n"
                 + await run_steps(steps, None, g.id) + snap_note)
     def _cancel():
@@ -2267,8 +2321,10 @@ async def handle(bot, message):
                     await message.reply("Wakha, ma ghadi ndir walou. Goul liya chno bghiti b dabt.",
                                         allowed_mentions=NO_PINGS)
                     return True
+                snap_note = await _snapshot_before_plan(bot, g, pend[1])
                 results = await run_steps(pend[1], None, g.id)
-                await message.reply(("Sf, dart dakchi li galti liya ✅\n" + results)[:1900],
+                await message.reply(("Sf, dart dakchi li galti liya ✅\n"
+                                     + results + snap_note)[:1900],
                                     allowed_mentions=NO_PINGS)
                 return True
             if time.time() >= pend[0]:

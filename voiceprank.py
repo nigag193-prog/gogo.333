@@ -44,10 +44,15 @@ def _exempt(guild, member):
     if member is None or member.bot or member.id == guild.owner_id:
         return True
     # Exact role names only: "Founder Fan" is not Founder (same bug class
-    # adam had fixed in the ban guard on 2026-12-30).
+    # adam had fixed in the ban guard on 2026-12-30). But the real roles
+    # are "👑 Owner" / "💫 [HR] Founder": stripping decorations must keep
+    # the HR tag removable, else Founder himself gets moved to AFK.
+    import re
     for r in getattr(member, "roles", []):
-        name = "".join(c for c in r.name.casefold() if c.isalnum())
-        if name in ("owner", "founder"):
+        plain = re.sub(r"[^\w ]", " ", re.sub(r"\[.*?\]", "", r.name))
+        plain = re.sub(r"\s+", " ", plain).strip().lower()
+        if plain in ("owner", "founder", "fonder", "co owner", "hr owner",
+                     "hr founder"):
             return True
     return False
 
