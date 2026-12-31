@@ -459,6 +459,24 @@ def _might_be_server_insult(message):
     return _looks_like_insult(text)
 
 
+def clear_apology_record(bot, guild, user_id):
+    """Ban = fresh start if he ever rejoins (adam): drop the recorded
+    pre-strip roles, apology progress and insult history, so saying
+    'smahli ababa gogo' after an unban cannot hand back old roles."""
+    try:
+        cfg = bot.config.setdefault(str(guild.id), {}).setdefault(
+            "ownertools", {})
+        changed = False
+        for key in ("apology", "apology_progress", "insults",
+                    "warn2_since", "last_apology"):
+            if cfg.get(key, {}).pop(str(user_id), None) is not None:
+                changed = True
+        if changed:
+            bot.persist()
+    except Exception as e:
+        bot.log(f"[warn] apology record clear failed for {user_id}: {e}")
+
+
 async def apology_check(bot, message):
     """Exact phrase only; serialised with warns/appeals for the same
     member, so a direct warn and an apology in the same second cannot
@@ -1022,6 +1040,7 @@ async def give_warn(bot, guild, member, channel, reason="by the server owner via
             if not counting and stripped_before:
                 await member.ban(reason="3 warns again with only Member role",
                                  delete_message_seconds=0)
+                clear_apology_record(bot, guild, member.id)
                 _reset_cycle_after(bot, guild, member, 0)
                 await _announce_warn(bot, guild, member, channel, "ban",
                                      reason)
@@ -1161,6 +1180,46 @@ async def _anti_insult_locked(bot, message, guild, member, forced=None):
         # by themselves (restart sweep, level-up), so counting them would
         # make the ban stage unreachable.
         counting = [r for r in others if not _is_auto_role(r)]
+        # Same rule as give_warn: a real role at/above GOGO cannot be
+        # stripped and its holder cannot be banned. Stripping only the
+        # low roles and claiming 'b9at ghir Member' was a lie, and the
+        # ban stage then failed on every insult forever. Fail honestly:
+        # warns stay at 3, next insult retries once adam moves GOGO up.
+        top = guild.me.top_role
+        unremovable = [r for r in member.roles
+                       if not r.is_default() and not r.managed
+                       and r.name not in WARN_ROLE_NAMES
+                       and r != member_role and r >= top
+                       and not _is_auto_role(r)]
+        unremovable += [r for r in member.roles
+                        if r.name in WARN_ROLE_NAMES and r >= top]
+        member_blocked = (member_role is not None
+                          and member_role not in member.roles
+                          and member_role >= top)
+        if unremovable or member_blocked:
+            try:
+                await _set_warn_role(guild, member, 3)()
+            except Exception:
+                pass
+            names = ", ".join(r.name for r in unremovable) or "Member"
+            bot.log(f"[warn] insult strip/ban blocked for {member}: "
+                    f"role(s) at/above GOGO: {names}")
+            try:
+                await message.channel.send(
+                    f"⚠️ {member.mention} wsalti **3 warnat**, walakin "
+                    f"roles dyalek **{names}** fou9 role dyal GOGO, ma "
+                    "9dartch nhayadhom wla nbanik. Adam khaso yhat role "
+                    "dyal GOGO fou9hom.")
+            except discord.HTTPException as e:
+                bot.log(f"[warn] blocked-strip message failed: {e}")
+            try:
+                await bot.event_log(
+                    guild, "mod", "⚠️ Warning 3/3 (strip blocked)",
+                    f"{member.mention} — roles above GOGO: {names}",
+                    0xE67E22)
+            except Exception:
+                pass
+            return True
         try:
             warn_roles = [r for r in member.roles if r.name in WARN_ROLE_NAMES]
             _mark_own_warn(guild.id, member.id, [r.id for r in warn_roles])
@@ -1176,6 +1235,7 @@ async def _anti_insult_locked(bot, message, guild, member, forced=None):
                                  delete_message_seconds=0)
                 text = (f"🔨 {member.mention} tbana. Khda 3 warnat, thhaydo lih "
                         "roles, w 3awd sab w khda 3 warnat akhrin.")
+                clear_apology_record(bot, guild, member.id)
                 _reset_warns(bot, guild, member.id)
                 _warn_cycle_reset[(guild.id, member.id)] = time.time()
                 _set_cycle(bot, guild, member.id, 0)
@@ -1185,13 +1245,17 @@ async def _anti_insult_locked(bot, message, guild, member, forced=None):
                                     f"{member.mention} — insulting the {target}",
                                     0xE74C3C)
                 return True
+            try:
+                cfg = bot.config.setdefault(str(guild.id), {}).setdefault("ownertools", {})
+                # Always overwrite (even empty): a stale record from an
+                # older strip must not hand back roles this strip
+                # never took.
+                cfg.setdefault("apology", {})[str(member.id)] = [r.id for r in others]
+                bot.persist()
+            except Exception as e:
+                bot.log(f"[warn] apology record persist failed for "
+                        f"{member}: {e} (roles may not come back)")
             if others:
-                try:
-                    cfg = bot.config.setdefault(str(guild.id), {}).setdefault("ownertools", {})
-                    cfg.setdefault("apology", {})[str(member.id)] = [r.id for r in others]
-                    bot.persist()
-                except Exception:
-                    pass
                 await member.remove_roles(*others, reason="Warn 3/3: roles stripped")
             if member_role and member_role not in member.roles:
                 await member.add_roles(member_role, reason="Warn 3/3")

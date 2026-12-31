@@ -234,6 +234,31 @@ class ServerBot(discord.Client):
                 except discord.HTTPException as e:
                     self.log(f"Could not register slash commands in {g.name}: {e}")
             self.log("Slash commands registered: /lfg /balance /daily /shop /buy /richest /lockdown /unlock /setup-xp-roles")
+        # Members already in voice when GOGO (re)starts: start their
+        # voice-XP timer now, else they earn nothing until they leave
+        # and rejoin. setdefault: a reconnect must not reset timers
+        # that are already running. AFK and bots never count.
+        try:
+            now = time.time()
+            seeded = 0
+            for g in self.guilds:
+                if not self._levels_enabled(g):
+                    continue
+                for ch in getattr(g, "voice_channels", []) or []:
+                    if self._is_afk_channel(ch):
+                        continue
+                    for m in getattr(ch, "members", []) or []:
+                        if getattr(m, "bot", False):
+                            continue
+                        key = (g.id, m.id)
+                        if key not in self._voice_join:
+                            self._voice_join[key] = now
+                            seeded += 1
+            if seeded:
+                self.log(f"[xp] voice timer started for {seeded} "
+                         "member(s) already in voice")
+        except Exception as e:
+            self.log(f"[xp] voice timer seeding failed: {e}")
         asyncio.create_task(self._ensure_xp_roles_all())
 
     def persist(self):
@@ -1339,6 +1364,10 @@ class ServerBot(discord.Client):
                 if start is not None:
                     await self._bank_voice_time(guild, member, start, now)
             elif self._is_afk_channel(before.channel):
+                self._voice_join[key] = now
+            elif key not in self._voice_join:
+                # In voice since before a restart, first event is a
+                # move: start counting from here instead of never.
                 self._voice_join[key] = now
             # otherwise: plain move, keep the timer running
 

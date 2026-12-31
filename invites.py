@@ -149,14 +149,18 @@ def register(bot):
         "amount INTEGER DEFAULT 0, PRIMARY KEY(guild, user))")
     bot.db.conn.commit()
 
-    cache = {}          # guild_id -> {code: (uses, inviter_id)}
+    cache = {}          # guild_id -> {code: (uses, inviter_id, max_uses)}
+    join_locks = {}     # guild_id -> asyncio.Lock (one join diff at a time)
+    deleted_at = {}     # (guild_id, code) -> ts of on_invite_delete
 
     async def refresh(guild):
         try:
             invites = await guild.invites()
         except (discord.Forbidden, discord.HTTPException):
             return None
-        cache[guild.id] = {inv.code: (inv.uses or 0, inv.inviter.id if inv.inviter else None)
+        cache[guild.id] = {inv.code: (inv.uses or 0,
+                                      inv.inviter.id if inv.inviter else None,
+                                      getattr(inv, "max_uses", 0) or 0)
                            for inv in invites}
         return cache[guild.id]
 
@@ -182,13 +186,22 @@ def register(bot):
     async def on_invite_create(invite):
         if invite.guild is not None:
             cache.setdefault(invite.guild.id, {})[invite.code] = (
-                invite.uses or 0, invite.inviter.id if invite.inviter else None)
+                invite.uses or 0,
+                invite.inviter.id if invite.inviter else None,
+                getattr(invite, "max_uses", 0) or 0)
         if _orig_invite_create is not None:
             await _orig_invite_create(invite)
 
     async def on_invite_delete(invite):
+        # Do NOT pop the cache here: a single-use invite is deleted by
+        # Discord the moment it is used, and this event can arrive
+        # before on_member_join -- popping erased the proof and the
+        # inviter got no credit. The join diff (refresh) is what
+        # removes vanished codes from the cache. Remember WHEN it
+        # vanished: an invite adam deleted by hand an hour ago must
+        # not be credited to the next joiner.
         if invite.guild is not None:
-            cache.get(invite.guild.id, {}).pop(invite.code, None)
+            deleted_at[(invite.guild.id, invite.code)] = time.time()
         if _orig_invite_delete is not None:
             await _orig_invite_delete(invite)
 
@@ -236,14 +249,38 @@ def register(bot):
 
     async def _track_join(member):
         guild = member.guild
+        # One diff at a time per guild: two simultaneous joins used to
+        # read the same "before" and both credit the first inviter
+        # whose count went up.
+        lock = join_locks.setdefault(guild.id, asyncio.Lock())
+        async with lock:
+            await _track_join_locked(member)
+
+    async def _track_join_locked(member):
+        guild = member.guild
         before = cache.get(guild.id)
         after = await refresh(guild)
         inviter_id, code = None, None
         if before is not None and after is not None:
-            for c, (uses, inv) in after.items():
-                if uses > before.get(c, (0, None))[0]:
-                    inviter_id, code = inv, c
-                    break
+            candidates = []
+            for c, (uses, inv, _max) in after.items():
+                if uses > before.get(c, (0, None, 0))[0]:
+                    candidates.append((inv, c))
+            # Single-use / exhausted invite: it vanishes from the list
+            # instead of its count going up. Vanished + was at
+            # max_uses-1 = this join used its last slot.
+            for c, (uses, inv, max_uses) in before.items():
+                gone_at = deleted_at.pop((guild.id, c), None)
+                recent = gone_at is None or time.time() - gone_at < 120
+                if (c not in after and max_uses
+                        and uses + 1 >= max_uses and recent):
+                    candidates.append((inv, c))
+            if len(candidates) == 1:
+                inviter_id, code = candidates[0]
+            elif len(candidates) > 1:
+                bot.log(f"[invites] {member} join matches "
+                        f"{len(candidates)} invites, crediting nobody "
+                        "instead of guessing the wrong inviter")
         bot.db.conn.execute(
             "INSERT INTO invite_joins(guild, user, inviter, code, ts, left) VALUES(?,?,?,?,?,0)",
             (guild.id, member.id, inviter_id, code, time.time()))

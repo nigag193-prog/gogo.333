@@ -2019,12 +2019,7 @@ async def absent_dm_loop(bot):
 # strip + timeout the actor via the delete-incident punish (memory:
 # second incident kicks). Legit staff edits by non-owner will revert:
 # adam choice if staff should keep rename/settings rights.
-_DANGEROUS_PERMS = ("administrator", "manage_guild", "manage_roles",
-                    "manage_channels", "manage_webhooks", "ban_members",
-                    "kick_members", "moderate_members", "move_members",
-                    "manage_messages", "manage_threads", "manage_events",
-                    "manage_expressions", "manage_emojis_and_stickers",
-                    "mention_everyone", "view_audit_log")
+_DANGEROUS_PERMS = ("administrator", "manage_guild")
 _own_redteam = {}       # (guild_id, kind, target_id) -> ts, GOGO reverting
 _webhook_snap = {}      # guild_id -> {webhook_id: dict}
 _redteam_hits = {}      # (guild_id, user_id, kind) -> [monotonic]
@@ -2104,6 +2099,19 @@ async def _redteam_executor(guild, action_name, target_id, window=120):
     user, _ts, status = await _audit_lookup(guild, action, target_id,
                                             window=window, min_ts=min_ts)
     return user, status
+
+
+async def _unknown_actor_alert(bot, guild, what):
+    """Audit log unreadable / entry never landed: NEVER revert blind
+    (it could be adam himself or GOGO on his order), but never stay
+    silent either -- a dangerous grant/creation standing with no
+    alert is how an attacker wins when View Audit Log is missing.
+    Alert only; adam decides. DM is throttled inside _alert_owner."""
+    await _redteam_alert(
+        bot, guild, None, what,
+        "khallito kima howa: ma 3raftch chkoun darha (audit log ma "
+        "gal walou wla ma 3andich View Audit Log). Chouf b yadek a "
+        "adam: ila ma kntich nta w ma amertich GOGO, haydo b yadek.")
 
 
 async def _redteam_alert(bot, guild, who, what, result):
@@ -2433,7 +2441,11 @@ async def webhooks_update_guard(bot, channel):
     for hook in hooks:
         if hook.id not in old and not _own_recent("webhook", guild.id, hook.id):
             who, _s = await _redteam_executor(guild, "webhook_create", hook.id)
-            if who is not None and not _delete_exempt(bot, guild, who):
+            if who is None:
+                await _unknown_actor_alert(
+                    bot, guild,
+                    f"sawb webhook **{hook.name}** f #{channel.name}")
+            elif not _delete_exempt(bot, guild, who):
                 try:
                     await hook.delete(reason=f"webhook guard: {who} planted it")
                     result = "msaaht webhook."
@@ -2596,7 +2608,10 @@ async def bot_add_guard(bot, member):
     if getattr(bot, "user", None) is not None and member.id == bot.user.id:
         return
     who, _s = await _redteam_executor(guild, "bot_add", member.id)
-    if who is None or _delete_exempt(bot, guild, who):
+    if who is None:
+        await _unknown_actor_alert(bot, guild, f"dkhal bot jdid **{member}**")
+        return
+    if _delete_exempt(bot, guild, who):
         return
     try:
         await guild.kick(member, reason=f"bot guard: added by {who}, not owner")
@@ -2668,7 +2683,10 @@ async def role_create_guard(bot, role):
     if not _enabled(bot, guild.id) or role.managed or role.is_default():
         return
     who, _s = await _redteam_executor(guild, "role_create", role.id)
-    if who is None or _delete_exempt(bot, guild, who):
+    if who is None:
+        await _unknown_actor_alert(bot, guild, f"sawb role **{role.name}**")
+        return
+    if _delete_exempt(bot, guild, who):
         return
     _own_mark("role", guild.id, role.id)
     _mark_own_delete("role", guild.id, role.id)
@@ -3297,7 +3315,10 @@ def register(bot):
         await _record(bot, ch.guild, "channel_create", ch.id)
         if _enabled(bot, ch.guild.id):
             who, _s = await _redteam_executor(ch.guild, "channel_create", ch.id)
-            if who is not None and not _delete_exempt(bot, ch.guild, who):
+            if who is None:
+                await _unknown_actor_alert(
+                    bot, ch.guild, f"sawb channel **{ch.name}**")
+            elif not _delete_exempt(bot, ch.guild, who):
                 _own_mark("channel", ch.guild.id, ch.id)
                 _mark_own_delete("channel", ch.guild.id, ch.id)
                 try:
@@ -3346,6 +3367,13 @@ def register(bot):
         return False
 
     async def member_ban(guild, user):
+        # Rejoined = fresh start (adam): a banned member must not say
+        # 'smahli ababa gogo' after unban and get pre-ban roles back.
+        try:
+            import rolesys
+            rolesys.clear_apology_record(bot, guild, user.id)
+        except Exception as e:
+            bot.log(f"[roleguard] apology record clear failed for {user}: {e}")
         await _record(bot, guild, "ban", user.id)
         who, status = await _redteam_executor(guild, "ban", user.id, window=300)
         allowed = _bankick_allowed(guild, who)
@@ -3421,7 +3449,23 @@ def register(bot):
                 # who may grant; only Owner/Founder roles stay blocked
                 dangerous_added = [r for r in dangerous_added
                                    if _looks_owner_founder_role(r)]
-            if dangerous_added and who is not None and not _delete_exempt(bot, guild, who):
+            if dangerous_added and who is None:
+                # Unknown giver: removing blind could undo adam's own
+                # grant, keeping silent lets an attacker keep Owner.
+                # Alert (Owner/Founder-named only, so ordinary staff
+                # grants of perm roles do not spam adam on audit lag).
+                scary = [r for r in dangerous_added
+                         if _looks_owner_founder_role(r)]
+                if scary:
+                    await _unknown_actor_alert(
+                        bot, guild,
+                        f"3ta **{', '.join(r.name for r in scary)}** "
+                        f"l {after.mention}")
+                else:
+                    bot.log(f"[roleguard] dangerous role(s) "
+                            f"{', '.join(r.name for r in dangerous_added)} "
+                            f"given to {after}, giver unknown (audit log)")
+            elif dangerous_added and not _delete_exempt(bot, guild, who):
                 try:
                     await after.remove_roles(
                         *dangerous_added,

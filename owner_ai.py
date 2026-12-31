@@ -884,7 +884,17 @@ async def build_steps(bot, message, data, known):
                     return c
         return None
 
-    for a in (data.get("actions") or [])[:MAX_ACTIONS]:
+    all_actions = data.get("actions") or []
+    if len(all_actions) > MAX_ACTIONS:
+        # Never silently cut adam's order: say exactly what will NOT
+        # be done, in the plan he confirms.
+        errors.append(
+            f"Order dyalek fih {len(all_actions)} actions, w ana "
+            f"n9dar ndir ghir {MAX_ACTIONS} f plan wahd. L {MAX_ACTIONS} "
+            f"lwala homa li f plan, w {len(all_actions) - MAX_ACTIONS} "
+            "lakhrin MA ghadi yt-darouch. Qassam l-order 3la joj marrat "
+            "ila bghiti kolchi.")
+    for a in all_actions[:MAX_ACTIONS]:
         if not isinstance(a, dict):
             continue
         t, reason = a.get("type"), (str(a.get("reason") or "by the server owner via GOGO"))[:200]
@@ -1591,7 +1601,13 @@ async def build_steps(bot, message, data, known):
                           "confirm": every, "run": run})
         elif t == "schedule":
             am = _auto()
-            inner = [x for x in (a.get("actions") or []) if isinstance(x, dict)][:MAX_ACTIONS]
+            inner_all = [x for x in (a.get("actions") or []) if isinstance(x, dict)]
+            inner = inner_all[:MAX_ACTIONS]
+            if len(inner_all) > MAX_ACTIONS:
+                errors.append(
+                    f"Scheduled task fih {len(inner_all)} actions, ghir "
+                    f"{MAX_ACTIONS} lwala ghadi yt-darou, "
+                    f"{len(inner_all) - MAX_ACTIONS} lakhrin la.")
             if not inner:
                 errors.append("What should I do at that time?"); continue
             if any(x.get("type") in ("schedule", "undo", "list_schedules", "cancel_schedule") for x in inner):
@@ -1854,6 +1870,8 @@ async def _direct_warn(bot, message, text):
     if not is_owner(message.guild, message.author):
         return False
     raw = text or ""
+    if "?" in raw or "؟" in raw:
+        return False        # "warn @x?" is a question, not an order
     low = re.sub(r"<@!?\d+>", " ", raw).casefold()
     low = re.sub(r"[,;:،]+", " ", low)
     low = re.sub(r"\s+", " ", low).strip(" .,!?؟-")
@@ -1883,6 +1901,17 @@ async def _direct_warn(bot, message, text):
         low = stripped
     # "warn dyal @x ma sahch" / "warn @x ghalat" talks ABOUT a warn.
     if re.match(r"^warn\s+(?:dyal\w*|ma|ghalat|sah|kbir|sghir)\b", low):
+        return False
+    # A second action in the same message ("warn @x w zid lih rol")
+    # must go through the confirm-first plan, never warn-only and
+    # silently drop the rest. Role/channel words or a second order
+    # verb after "w" = not a plain warn. (Reason phrases like
+    # "warn @x hit sabni" carry none of these and still warn direct.)
+    if re.search(r"\b(rol|role|roles|channel|salon)\b"
+                 r"|\bw\s+(?:zid|dir|3ti|a3ti|hayid|hayad|msah|msa7|"
+                 r"sawb|baddel|jib|move|movih|dkhal|kharaj|tard|sift|"
+                 r"sayft|ban|kick|mute|timeout|purge)\w*\b"
+                 r"|رول|قناة", low):
         return False
     if not re.match(r"^(?:(?:bghit\w*|khass\w*|khas\w*)\s+)?"
                     r"(?:(?:3ti|a3ti|dir|zid|sift|sayft|"
@@ -2174,8 +2203,19 @@ async def owner_command(bot, message, text, in_gogo):
     # (ephemeral, then gone). Discord only allows that via an interaction,
     # so /amr orders get it; chat orders fall back to the channel.
     plan_text = (f"Fhamt men message dyalek:\n{plan}\n\nWach hadchi li bghiti? "
-                 f"Klik ✅ wla ❌, wla goul **ah**.\n{err_text}").strip()[:1900]
-    view.message = await message.reply(plan_text, view=view, allowed_mentions=NO_PINGS)
+                 f"Klik ✅ wla ❌, wla goul **ah**.\n{err_text}").strip()
+    # Every step must be VISIBLE before adam confirms: chunk a long
+    # plan over several messages (buttons on the last one) instead of
+    # truncating at 1900 chars and letting him confirm unseen steps.
+    chunks = _chunks(plan_text)
+    view.message = None
+    for i, chunk in enumerate(chunks):
+        last = i == len(chunks) - 1
+        sent = await message.reply(
+            chunk, allowed_mentions=NO_PINGS,
+            **({"view": view} if last else {}))
+        if last:
+            view.message = sent
     return True
 
 

@@ -227,7 +227,7 @@ async def podium_gif(bot, guild, rows, invited=None):
     rows: [(uid, total, joined, left, bonus), ...]
     invited: {inviter_uid: [invited_uid, ...]}"""
     invited = invited or {}
-    rows = rows[:8]
+    rows = rows[:10]   # top 10, as /invite-leaderboard promises
     W = 1050
     row_h = 168
     H = 170 + row_h * max(1, len(rows)) + 40
