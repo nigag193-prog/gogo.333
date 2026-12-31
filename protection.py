@@ -2131,13 +2131,25 @@ async def _perm_punish(bot, guild, who, what="permissions"):
     member = guild.get_member(who.id)
     if member is None:
         return
-    keep = [r for r in member.roles if r.is_default() or "member" in r.name.lower() or "legend" in r.name.lower()]
-    remove = [r for r in member.roles if r not in keep and not r.managed]
+    def _plain(r):
+        return re.sub(r"\s+", " ", re.sub(r"[^\w ]", " ",
+                      re.sub(r"\[.*?\]", " ", r.name))).strip().lower()
+    keep = [r for r in member.roles if r.is_default()
+            or _plain(r) in ("member", "hr member", "legend", "hr legend")]
+    # Filter roles at/above GOGO: one such role fails the whole
+    # remove_roles call, so even removable roles stayed (silent except).
+    remove = [r for r in member.roles if r not in keep and not r.managed
+              and r < guild.me.top_role]
+    stuck = [r for r in member.roles if r not in keep and not r.managed
+             and r >= guild.me.top_role]
+    if stuck:
+        bot.log(f"[permguard] ma 9dartch nhayad roles fo9 GOGO l {member}: "
+                f"{', '.join(r.name for r in stuck)}")
     try:
         if remove:
             await member.remove_roles(*remove, reason="GOGO: permission modify")
-    except Exception:
-        pass
+    except Exception as e:
+        bot.log(f"[permguard] strip {member} fchal: {e}")
     try:
         embed = discord.Embed(title=f"🛡️ Ma thawlch t9arb l {what}", description=f"# Mathawlch t9arb l {what} dyal server.", color=0xE74C3C)
         await member.send(embed=embed)
@@ -2726,6 +2738,11 @@ async def _soundboard_punish_locked(bot, guild, member):
         bot.log(f"[soundboard] {member} khraj mn voice, 3i9ab twa9af")
         return
     origin = member.voice.channel
+    try:
+        import voiceprank as _vp
+        _vp._busy.add(guild.id)  # /stay watchdog must not drag GOGO home mid-punish
+    except Exception:
+        _vp = None
     afk = getattr(guild, "afk_channel", None)
     me = getattr(guild, "me", None)
 
@@ -2746,6 +2763,8 @@ async def _soundboard_punish_locked(bot, guild, member):
     if not cells:
         bot.log(f"[soundboard] {member} dar ktar mn 3, walakin ma kayn "
                 f"hta voice khawi GOGO y9dar ydkhol lih w ytla9 fih")
+        if _vp is not None:
+            _vp._busy.discard(guild.id)
         return
     cell = cells[0]
     sounds = [x for x in (getattr(guild, "soundboard_sounds", []) or [])
@@ -2759,11 +2778,15 @@ async def _soundboard_punish_locked(bot, guild, member):
             sounds = []
     if not sounds:
         bot.log("[soundboard] server ma fih ta sound, 3i9ab ma bda")
+        if _vp is not None:
+            _vp._busy.discard(guild.id)
         return
     try:
         await member.move_to(cell, reason="GOGO: soundboard punishment")
     except Exception as e:
         bot.log(f"[soundboard] ma 9dartch njar {member} l {cell.name}: {e}")
+        if _vp is not None:
+            _vp._busy.discard(guild.id)
         return
     vc = guild.voice_client
     home = vc.channel if vc is not None else None
@@ -2823,6 +2846,8 @@ async def _soundboard_punish_locked(bot, guild, member):
             except Exception:
                 pass
     finally:
+        if _vp is not None:
+            _vp._busy.discard(guild.id)
         vc = guild.voice_client
         # Gha ila baqi f cell: ila adam harrak GOGO l blasa akhra
         # wast l3i9ab, ma nrja3ouch b force.

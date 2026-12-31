@@ -299,8 +299,16 @@ def _is_owner_founder(guild, member):
         return False
     if member.id == guild.owner_id:
         return True
-    return any("owner" in r.name.casefold() or "founder" in r.name.casefold()
-               for r in getattr(member, "roles", []))
+    # Exact names only (2026-12-31 audit): "Founder Fan" is NOT Founder --
+    # substring here let a Fan holder skip warns and reset others' warns.
+    import re as _re
+    for r in getattr(member, "roles", []):
+        plain = _re.sub(r"[^\w ]", " ", _re.sub(r"\[.*?\]", " ", r.name))
+        plain = _re.sub(r"\s+", " ", plain).strip().lower()
+        if plain in ("owner", "founder", "fonder", "co owner", "hr owner",
+                     "hr founder", "مؤسس", "اونر", "أونر"):
+            return True
+    return False
 
 
 def _member_role(guild):

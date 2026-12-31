@@ -37,6 +37,12 @@ _FONTS = ["/usr/share/fonts/truetype/dejavu/DejaVuSans{b}.ttf",
           "/usr/share/fonts/truetype/liberation/LiberationSans-{r}.ttf"]
 
 
+def _plain_role(r):
+    import re as _re
+    return _re.sub(r"\s+", " ", _re.sub(r"[^\w ]", " ",
+                   _re.sub(r"\[.*?\]", " ", r.name))).strip().lower()
+
+
 def _font(size, bold=True):
     for pat in _FONTS:
         try:
@@ -348,9 +354,14 @@ def register(bot):
             except discord.HTTPException:
                 pass
             guild = message.guild
+            def _exact_owner(r):
+                import re as _re
+                plain = _re.sub(r"\s+", " ", _re.sub(
+                    r"[^\w ]", " ", _re.sub(r"\[.*?\]", " ", r.name))).strip().lower()
+                return plain in ("owner", "hr owner", "co owner")
             is_owner = executor is not None and (
                 executor.id == guild.owner_id or any(
-                    "owner" in r.name.casefold()
+                    _exact_owner(r)
                     for r in getattr(guild.get_member(executor.id), "roles", [])))
             if is_owner:
                 cfg.pop("leaderboard_message", None)
@@ -414,8 +425,8 @@ def register(bot):
         user = interaction.user
         allowed = (user.id == interaction.guild.owner_id
                    or user.guild_permissions.manage_guild
-                   or any("owner" in r.name.casefold()
-                          or "founder" in r.name.casefold()
+                   or any(_plain_role(r) in ("owner", "hr owner", "co owner",
+                                             "founder", "hr founder")
                           for r in getattr(user, "roles", [])))
         if not allowed:
             await interaction.response.send_message(

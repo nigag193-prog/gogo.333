@@ -232,6 +232,7 @@ async def play_all_soundboard(bot, guild, member):
     vc = guild.voice_client
     home = vc.channel if vc is not None else None
     played = 0
+    _busy.add(guild.id)  # /stay watchdog must not drag GOGO home mid-sounds
     try:
         if vc is None:
             vc = await channel.connect(timeout=15)
@@ -269,6 +270,7 @@ async def play_all_soundboard(bot, guild, member):
     except Exception as e:
         return f"❌ Ma 9dartch ndkhol l voice: {e}"
     finally:
+        _busy.discard(guild.id)
         vc = guild.voice_client
         if vc is not None:
             try:

@@ -246,13 +246,12 @@ def _invite_exempt(guild, member):
         # Whole-word match, same shape as assistant._is_system_role:
         # "👑 Owner" / "💫 [HR] Founder" exempt, "Townership" is not,
         # and "👑 Owner Perms" (command GOGO only) never counts.
-        plain = re.sub(r"[^\w ]", " ", getattr(r, "name", "") or "",
-                       flags=re.UNICODE).casefold()
-        words = plain.split()
-        if words[:2] == ["owner", "perms"]:
-            continue
-        if any(w in words for w in
-               ("owner", "founder", "fonder", "مؤسس", "اونر", "أونر")):
+        plain = re.sub(r"[^\w ]", " ", re.sub(
+            r"\[.*?\]", " ", getattr(r, "name", "") or ""),
+            flags=re.UNICODE).casefold()
+        plain = re.sub(r"\s+", " ", plain).strip()
+        if plain in ("owner", "founder", "fonder", "co owner", "hr owner",
+                     "hr founder", "مؤسس", "اونر", "أونر"):
             return True
     # adam 2026-12-25: staff perms NOT exempt, BIZIGA got no warning
     return False
