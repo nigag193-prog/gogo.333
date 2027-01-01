@@ -136,7 +136,7 @@ QUESTIONS = [  # (question, accepted answers) adam 2027-01-01 varied bank
     ('Chhal men 3dam kayn f jism linsan lbaligh?', ['206']),
     ('Achno hiya akbar organe f jism linsan?', ['jild', 'peau', 'skin']),
     ('Chhal men snan 3and linsan lbaligh?', ['32']),
-    ('Achno howa lvitamine li kayji men chams?', ['vitamine d', 'd']),
+    ('Achno howa lvitamine li kayji men chams?', ['vitamine d']),
     ('Achno howa lorgane li kayssaffi ddam?', ['kilya', 'rein', 'kidney', 'lkilya']),
     ('Achno howa lorgane li kayfakar bih linsan?', ['dmagh', 'cerveau', 'brain', 'ddmagh']),
     ('Chhal hiya 9 zayd 6?', ['15', 'khmstach']),
@@ -155,10 +155,10 @@ QUESTIONS = [  # (question, accepted answers) adam 2027-01-01 varied bank
     ('Achno hiya lmdina li fiha masjid lhassan ttani?', ['casablanca', 'casa']),
     ('Achno howa ljabal la3la f lmaghrib?', ['toubkal']),
     ('Achno hiya lmdina lqadima li hiya 3asima 3ilmiya dyal lmaghrib?', ['fes', 'fas']),
-    ('Achno howa lmatch li wsal fih lmaghrib demi finale coupe du monde?', ['fransa', 'france']),
+    ('Chkon lmontakhab li l3ab m3ah lmaghrib f demi finale coupe du monde 2022?', ['fransa', 'france']),
     ('Chkon howa lmodarrib dyal lmontakhab lmaghribi f coupe du monde 2022?', ['regragui', 'walid regragui']),
     ('Achno hiya lmakla lmaghribiya li kattsayb f tajine?', ['tajine', 'tajin']),
-    ('Achno howa chrab lwatani f lmaghrib?', ['atay', 'thé', 'the']),
+    ('Achno howa chrab lwatani f lmaghrib?', ['atay']),
     ('Chhal men joueur kayn f equipe dyal basket f terrain?', ['5', 'khamsa']),
     ('Chhal men daqiqa kayl3ab match dyal kora?', ['90']),
     ('Chhal men halaqa kayn f symbole dyal jeux olympiques?', ['5', 'khamsa']),
@@ -174,7 +174,7 @@ QUESTIONS = [  # (question, accepted answers) adam 2027-01-01 varied bank
     ('Achno hiya lougha li kaytkalmou biha f lbresil?', ['portugais', 'portuguese']),
     ('Achno hiya lougha li kaytkalmou biha f lmisr?', ['3arabiya', 'arabe', 'arabic']),
     ('Chkon katb romeo w juliette?', ['shakespeare']),
-    ('Achno hiya awel harf f labjadiya l3arabiya?', ['alif', 'a']),
+    ('Achno hiya awel harf f labjadiya l3arabiya?', ['alif']),
     ('Chhal men harf kayn f labjadiya lingliziya?', ['26']),
     ('Achno howa rramz dyal dahab f chimie?', ['au']),
     ('Achno howa rramz dyal lfadda f chimie?', ['ag']),
@@ -379,7 +379,7 @@ async def on_voice(bot, member, before, after):
                         member.display_name)
                     if not line:
                         line = _pick_line(member.guild.id, "ghost_back",
-                                          GHOST_BACK_LINES, who=member.display_name)
+                                          GHOST_BACK_LINES, who=_clean_who(member.display_name))
                     try:
                         await channel.send(line, allowed_mentions=discord.AllowedMentions.none())
                     except discord.HTTPException:
@@ -441,7 +441,7 @@ async def _ghost_loop(bot):
                         member.display_name)
                     if not line:
                         line = _pick_line(guild_id, "ghost", GHOST_LINES,
-                                          who=member.display_name)
+                                          who=_clean_who(member.display_name))
                     try:
                         await channel.send(line, allowed_mentions=discord.AllowedMentions.none())
                     except discord.HTTPException:
@@ -526,18 +526,57 @@ def _quiz_clear(bot, guild_id):
 
 
 
+# adam saw this one about 4 times before tracking existed, so it must
+# never come back for him; excluding it for everyone costs one question.
+LEGACY_ASKED = {"Achno hiya asra3 hayawan f lard?"}
+
+
+def _clean_who(name):
+    # adam: no hyphen and no comma in quiz messages, display names too
+    return (name or "").replace("-", " ").replace(",", " ")
+
+
+def _norm_answer(text):
+    import unicodedata
+    text = unicodedata.normalize("NFKD", (text or "").casefold())
+    text = "".join(c for c in text if not unicodedata.combining(c))
+    return text.replace("9", "q").replace("'", " ")
+
+
+def _is_correct(text, accepted):
+    norm = _norm_answer(text)
+    return any(re.search(r"(?<!\w)" + re.escape(_norm_answer(a)) + r"(?!\w)",
+                         norm) for a in accepted if a)
+
+
 def _pick_question(bot, guild_id, user_id):
-    """Unasked question for this member; (question, answers, reset)."""
+    """Unasked question for this member; (question, answers, reset).
+
+    Also avoids a different question with the same answer (Paris the
+    capital then Paris the Eiffel tower feels like a repeat), relaxing
+    that only when nothing else is left. On a full reset the most
+    recently asked question is excluded so a cycle never repeats
+    back to back.
+    """
     try:
-        asked = {r[0] for r in _conn(bot).execute(
-            "SELECT question FROM gogo_quiz_asked WHERE guild=? AND user=?",
-            (guild_id, user_id)).fetchall()}
+        rows = _conn(bot).execute(
+            "SELECT question, asked_at FROM gogo_quiz_asked"
+            " WHERE guild=? AND user=? ORDER BY asked_at",
+            (guild_id, user_id)).fetchall()
     except Exception:
-        asked = set()
-    pool = [q for q in QUESTIONS if q[0] not in asked]
-    if not pool:
-        return random.choice(QUESTIONS) + (True,)
-    return random.choice(pool) + (False,)
+        rows = []
+    asked = {r[0] for r in rows}
+    bank = [q for q in QUESTIONS if q[0] not in LEGACY_ASKED]
+    unasked = [q for q in bank if q[0] not in asked]
+    if not unasked:
+        last = rows[-1][0] if rows else None
+        pool = [q for q in bank if q[0] != last] or bank
+        return random.choice(pool) + (True,)
+    asked_answers = {a.casefold() for q in bank if q[0] in asked
+                     for a in q[1] if len(a) >= 3 and not a.isdigit()}
+    pool = [q for q in unasked
+            if not any(a.casefold() in asked_answers for a in q[1])]
+    return random.choice(pool or unasked) + (False,)
 
 
 def _mark_asked(bot, guild_id, user_id, question, reset=False):
@@ -592,7 +631,7 @@ async def start_quiz(bot, guild, member=None, force=False, auto=False):
     # instant: question from the bank, no AI call (adam: GOGO was too slow)
     question, answers, _reset_asked = _pick_question(bot, guild.id, member.id)
     _last_line[(guild.id, "question")] = question
-    intro = _pick_line(guild.id, "intro", INTRO_LINES, who=member.display_name)
+    intro = _pick_line(guild.id, "intro", INTRO_LINES, who=_clean_who(member.display_name))
     text = (f"{member.mention} {intro}\n"
             f"❓ **{question}**\nJawb hna ana kaytsannak 👀")
     # try the chosen voice chat, then the others, before giving up
@@ -643,9 +682,8 @@ async def on_message(bot, message):
             text = (message.content or "").casefold()
             accepted = [a for a in answers.split("\n") if a]
             import re as _re
-            pool = PROXY_CORRECT_LINES if any(
-                _re.search(r"(?<!\w)" + _re.escape(a) + r"(?!\w)", text)
-                for a in accepted) else PROXY_LINES
+            pool = PROXY_CORRECT_LINES if _is_correct(text, accepted) \
+                else PROXY_LINES
             line = _pick_line(message.guild.id, "proxy", pool, who=who)
             await message.reply(line)
             return
@@ -658,19 +696,18 @@ async def on_message(bot, message):
         text = (message.content or "").casefold()
         if any(w in text for w in INSULT_WORDS):
             line = _pick_line(message.guild.id, "roast", ROAST_LINES,
-                              who=message.author.display_name)
+                              who=_clean_who(message.author.display_name))
             await message.reply(line)
             return
         accepted = [a for a in answers.split("\n") if a]
         # Whole-word match: plain substring would call "ma3rftch" a correct
         # answer to "ch7al men 9alb 3and l-octopus?" (answer "3").
-        correct = any(re.search(r"(?<!\w)" + re.escape(a) + r"(?!\w)", text)
-                      for a in accepted)
+        correct = _is_correct(text, accepted)
         if correct:
             _quiz_clear(bot, message.guild.id)
             _gift_coins(bot, message.guild.id, user_id, QUIZ_REWARD)
             line = _pick_line(message.guild.id, "correct", CORRECT_LINES,
-                              who=message.author.display_name)
+                              who=_clean_who(message.author.display_name))
             await message.reply(f"✅ {line} +{QUIZ_REWARD} coins 🪙")
             return
         attempts += 1
@@ -678,13 +715,13 @@ async def on_message(bot, message):
             _quiz_clear(bot, message.guild.id)
             await message.reply(
                 f"❌ safya salat lmohawalat 😂 ljawab ssahih kan "
-                f"**{accepted[0]}** marra akhra rakaz aktar a {message.author.display_name}")
+                f"**{accepted[0]}** marra akhra rakaz aktar a {_clean_who(message.author.display_name)}")
             return
         _conn(bot).execute("UPDATE gogo_quiz SET attempts=? WHERE guild=?",
                            (attempts, message.guild.id))
         _conn(bot).commit()
         line = _pick_line(message.guild.id, "persuade", PERSUADE_LINES,
-                          who=message.author.display_name)
+                          who=_clean_who(message.author.display_name))
         await message.reply(line)
     except Exception as e:
         bot.log(f"[gogolife] quiz error: {e}")
